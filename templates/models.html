@@ -1,0 +1,117 @@
+{% extends "base.html" %}
+{% block title %}Model comparison{% endblock %}
+{% macro pct(v, d=1) %}{{ ("%." ~ d ~ "f")|format(v * 100) }}%{% endmacro %}
+{% macro metric_table(rows, highlight) %}
+<div class="table-wrap">
+<table class="tbl">
+  <thead><tr>
+    <th>Model</th><th class="num">Accuracy</th><th class="num">Precision</th><th class="num">Recall</th>
+    <th class="num">F1</th><th class="num">ROC-AUC</th><th class="num">False alarms</th><th class="num">Missed phishing</th>
+    <th class="num">Training</th><th class="num">Per link</th>
+  </tr></thead>
+  <tbody>
+  {% for r in rows %}
+    <tr class="{{ 'best' if highlight and r.model == best_model }}">
+      <td><b>{{ r.label.split(' (')[0] }}</b>{% if highlight and r.model == best_model %} <span class="tag ok">in the app</span>{% endif %}</td>
+      <td class="num">{{ pct(r.accuracy, 2) }}</td><td class="num">{{ pct(r.precision, 2) }}</td>
+      <td class="num"><b>{{ pct(r.recall, 2) }}</b></td><td class="num">{{ pct(r.f1, 2) }}</td>
+      <td class="num">{{ "%.3f"|format(r.roc_auc) }}</td>
+      <td class="num">{{ "{:,}".format(r.fp|int) }}</td><td class="num">{{ "{:,}".format(r.fn|int) }}</td>
+      <td class="num">{{ "%.1f"|format(r.train_seconds) }} s</td><td class="num">{{ "%.1f"|format(r.single_url_ms) }} ms</td>
+    </tr>
+  {% endfor %}
+  </tbody>
+</table>
+</div>
+{% endmacro %}
+
+{% block content %}
+<header class="page-head">
+  <h1>How the five models compare</h1>
+  <p>Logistic Regression, Decision Tree, Random Forest, SVM and XGBoost, trained on identical features and tested on the same held-out links. Phishing is the positive class, so recall is the share of phishing links caught.</p>
+</header>
+
+{% if not tables %}
+<p class="panel">No results yet. Run <code>python train.py</code>.</p>
+{% else %}
+{% set sB = run_info.split_B %}
+<section class="block">
+  <dl class="facts">
+    <div><dt>Labelled URLs (PhiUSIIL)</dt><dd>{{ "{:,}".format(run_info.phiusiil_rows) }}</dd></div>
+    <div><dt>Unique hosts after cleaning</dt><dd>{{ "{:,}".format(sB.rows) }}</dd></div>
+    <div><dt>Training / test hosts</dt><dd>{{ "{:,}".format(sB.train) }} / {{ "{:,}".format(sB.test) }}</dd></div>
+    <div><dt>Phishing share in test</dt><dd>{{ "%.1f"|format(sB.test_phishing_share * 100) }}%</dd></div>
+  </dl>
+  <p class="faint small" style="margin-top:12px">Split 80/20, stratified and grouped by registered domain, so no domain is in both training and test. Settings tuned by randomised search with grouped 5-fold cross-validation on {{ "{:,}".format(sB.tuning_rows) }} training rows. Trained {{ meta.created }}.</p>
+</section>
+
+<section class="block">
+  <h2>Results on domains the models never saw</h2>
+  <p class="lede">These models read only the host name of each address (Experiment B). This is what the app uses. XGBoost has the best F1 and ROC-AUC and the fewest false alarms; Random Forest catches the most phishing but raises more false alarms.</p>
+  {{ metric_table(tables.B_host, true) }}
+</section>
+
+{% if by_kind %}
+<section class="block">
+  <h2>Which phishing links get caught</h2>
+  <p class="lede">Share of the phishing links in the test set that each model flagged, by kind of link. The last row is mostly hacked small-business sites with ordinary names, which no address-only check can reliably catch.</p>
+  <div class="table-wrap"><table class="tbl heat">
+    <thead><tr><th>Kind of phishing link</th><th class="num">Links</th>{% for m in labels %}<th class="num">{{ labels[m].split(' (')[0] }}</th>{% endfor %}</tr></thead>
+    <tbody>{% for r in by_kind %}<tr><td>{{ r.kind }}</td><td class="num">{{ "{:,}".format(r.test_phishing_urls|int) }}</td>
+      {% for m in labels %}{% set v = r[m] %}<td class="cell" style="background: color-mix(in srgb, var(--safe) {{ (v * 38)|round|int }}%, transparent)">{{ "%.0f"|format(v * 100) }}%</td>{% endfor %}</tr>{% endfor %}</tbody>
+  </table></div>
+</section>
+{% endif %}
+
+<section class="block">
+  <h2>Why the 99.8% scores are misleading</h2>
+  <p class="lede">Given the full address (Experiment A), every model scores about 99.8% on the test set. But every legitimate address in PhiUSIIL is a bare <code>https://www.</code> home page, so those models learned "has a path or no https means phishing". On 22 real legitimate links typed by hand, they pass only a handful.</p>
+  <div class="panel">
+    <div class="legend">
+      <span><i style="background:var(--line-strong)"></i>Full-URL model: test F1</span>
+      <span><i style="background:var(--warn)"></i>Full-URL model: real links passed</span>
+      <span><i style="background:var(--key)"></i>Host model (in the app): real links passed</span>
+    </div>
+    <div class="vs">
+    {% for r in tables.A_full_url %}{% set sa = sanity_by.get(r.model, {}).get('A') %}{% set sb = sanity_by.get(r.model, {}).get('B') %}
+      <div class="vs-row">
+        <span class="nm">{{ r.label.split(' (')[0] }}</span>
+        <div class="vs-bars">
+          <div class="vs-bar a"><span class="track2"><i style="--w:{{ r.f1 * 100 }}%"></i></span><span class="v">{{ "%.1f"|format(r.f1 * 100) }}%</span></div>
+          {% if sa %}<div class="vs-bar s"><span class="track2"><i style="--w:{{ sa.legit_ok / sa.legit_total * 100 }}%"></i></span><span class="v">{{ sa.legit_ok }} / {{ sa.legit_total }}</span></div>{% endif %}
+          {% if sb %}<div class="vs-bar b"><span class="track2"><i style="--w:{{ sb.legit_ok / sb.legit_total * 100 }}%"></i></span><span class="v">{{ sb.legit_ok }} / {{ sb.legit_total }}</span></div>{% endif %}
+        </div>
+      </div>
+    {% endfor %}
+    </div>
+  </div>
+  <p class="faint small" style="margin-top:12px">The hand-written check is small and qualitative (22 real legitimate links and 15 made-up phishing-style links; full table in <code>results/sanity_check.csv</code>). It is not a benchmark.</p>
+  <h3 style="margin:28px 0 12px">Experiment A, full-URL features</h3>
+  {{ metric_table(tables.A_full_url, false) }}
+</section>
+
+{% if importance %}
+<section class="block">
+  <h2>Which features matter most</h2>
+  <p class="lede">Permutation importance is the drop in F1 when one feature is shuffled on the test set; it is the fairest of the three measures.</p>
+  <div class="table-wrap"><table class="tbl">
+    <thead><tr><th>Feature</th><th class="num">Permutation ({{ labels[best_model].split(' (')[0] }})</th><th class="num">Random Forest</th><th class="num">XGBoost gain</th></tr></thead>
+    <tbody>{% for r in importance %}<tr><td>{{ r.feature }}</td><td class="num">{{ "%.4f"|format(r.permutation_best) }}</td><td class="num">{{ "%.4f"|format(r.random_forest_impurity) }}</td><td class="num">{{ "%.1f"|format(r.xgboost_gain) }}</td></tr>{% endfor %}</tbody>
+  </table></div>
+</section>
+{% endif %}
+
+<section class="block">
+  <h2>Figures for the report</h2>
+  <p class="lede">The same charts are saved as PNG files in <code>results/figures/</code>.</p>
+  <div class="figs">
+    <figure><img src="{{ url_for('figures', name='roc_B_host.png') }}" alt="ROC curves of the five host-feature models"><figcaption>ROC curves, host features</figcaption></figure>
+    <figure><img src="{{ url_for('figures', name='metrics_B_host.png') }}" alt="Bar chart of test metrics per model"><figcaption>Test-set metrics, host features</figcaption></figure>
+    <figure class="wide"><img src="{{ url_for('figures', name='confusion_B_host.png') }}" alt="Confusion matrices of the five models"><figcaption>Confusion matrices at threshold 0.5</figcaption></figure>
+    <figure><img src="{{ url_for('figures', name='importance_permutation.png') }}" alt="Permutation importance chart"><figcaption>Permutation importance</figcaption></figure>
+    <figure><img src="{{ url_for('figures', name='importance_A_full_url.png') }}" alt="Feature importance for the full-URL model"><figcaption>Full-URL model leans on the shortcut features</figcaption></figure>
+    <figure class="wide"><img src="{{ url_for('figures', name='timing_B_host.png') }}" alt="Training time and time per link"><figcaption>Training time and time to check one link</figcaption></figure>
+  </div>
+</section>
+{% endif %}
+{% endblock %}

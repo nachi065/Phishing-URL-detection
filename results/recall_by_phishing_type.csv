@@ -1,0 +1,11 @@
+experiment,kind,test_phishing_urls,logistic_regression,decision_tree,random_forest,svm,xgboost
+A_full_url,IP-address host,72,1.0000,1.0000,1.0000,1.0000,1.0000
+A_full_url,Free hosting or link shortener,6756,0.9999,0.9999,0.9999,0.9999,0.9999
+A_full_url,Brand or lure word in host,867,0.9919,0.9919,0.9919,0.9919,0.9919
+A_full_url,Sub-domain of another domain,4240,0.9988,0.9981,0.9988,0.9986,0.9986
+A_full_url,"Plain domain, no obvious sign",8168,0.9916,0.9923,0.9923,0.9903,0.9922
+B_host,IP-address host,37,1.0000,1.0000,1.0000,1.0000,1.0000
+B_host,Free hosting or link shortener,5695,1.0000,1.0000,0.9998,1.0000,1.0000
+B_host,Brand or lure word in host,893,0.7346,0.8399,0.9138,0.7984,0.7693
+B_host,Sub-domain of another domain,3011,0.7957,0.7957,0.9053,0.6818,0.7924
+B_host,"Plain domain, no obvious sign",7213,0.3424,0.3216,0.3631,0.2813,0.2705

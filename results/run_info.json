@@ -1,0 +1,50 @@
+{
+  "seconds": 1847,
+  "quick": false,
+  "phiusiil_rows": 235795,
+  "malformed_dropped": 4,
+  "dedupe_A": {
+    "before": 235791,
+    "conflicting_keys_dropped": 0,
+    "after": 235366
+  },
+  "dedupe_B": {
+    "before": 260791,
+    "conflicting_keys_dropped": 58,
+    "after": 244035
+  },
+  "umbrella_added": 25000,
+  "split_A": {
+    "rows": 235366,
+    "train": 188293,
+    "test": 47073,
+    "train_phishing_share": 0.42706314095585074,
+    "test_phishing_share": 0.42706009814543366,
+    "tuning_rows": 40000,
+    "tuning_iterations": 15,
+    "test_sources": {
+      "PhiUSIIL": 47073
+    }
+  },
+  "split_B": {
+    "rows": 244035,
+    "train": 195227,
+    "test": 48808,
+    "train_phishing_share": 0.34520839842849604,
+    "test_phishing_share": 0.34520980167185705,
+    "tuning_rows": 40000,
+    "tuning_iterations": 15,
+    "test_sources": {
+      "PhiUSIIL": 44154,
+      "Umbrella (aug.)": 4654
+    }
+  },
+  "best_model": "xgboost",
+  "versions": {
+    "python": "3.13.16",
+    "sklearn": "1.9.1",
+    "xgboost": "3.4.1",
+    "pandas": "3.0.6",
+    "numpy": "2.5.4"
+  }
+}

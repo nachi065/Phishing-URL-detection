@@ -1,0 +1,65 @@
+{% extends "base.html" %}
+{% block title %}Check a link{% endblock %}
+{% block content %}
+<section class="intro">
+  <h1>Check a link before you click it.</h1>
+  <p>Paste any web address. PhishGuard pulls it apart, shows you who really owns the site, and asks five machine-learning models whether it looks like phishing.</p>
+</section>
+
+<form id="check-form" autocomplete="off" novalidate>
+  <label for="url" class="sr">Web address to check</label>
+  <div class="addressbar">
+    <span class="glyph"><svg width="22" height="22"><use href="#i-link"/></svg></span>
+    <input id="url" name="url" type="text" inputmode="url" spellcheck="false" autocapitalize="off"
+           placeholder="https://paste-the-link-you-were-sent.com/login" autofocus>
+    <button type="submit" class="btn" id="check-btn">Check link</button>
+  </div>
+  <div class="controls">
+    <label>Model
+      <select id="model" class="select">
+        {% for m in model_names %}
+        <option value="{{ m }}" {{ 'selected' if m == best_model }}>{{ model_labels[m] }}{{ ' (best F1)' if m == best_model }}</option>
+        {% endfor %}
+      </select>
+    </label>
+    <label>
+      <span class="switch"><input type="checkbox" id="use-trusted" checked><span></span></span>
+      Trust well-known sites
+    </label>
+  </div>
+</form>
+
+<section class="specimens" aria-labelledby="spec-h">
+  <h2 id="spec-h">Or try one of these</h2>
+  <ul class="specimen-list">
+    {% for label, url in examples %}
+    <li><button type="button" class="specimen" data-url="{{ url }}"><b>{{ label }}</b><span>{{ url }}</span></button></li>
+    {% endfor %}
+  </ul>
+</section>
+
+<section class="stage" id="stage" aria-live="polite">
+  <div class="lesson" id="lesson">
+    <h2>How to read a web address</h2>
+    <p>Only one part of an address says who owns the site: the registered domain, just before the first single slash. Everything to its left can be chosen freely by whoever owns it, which is where phishing links hide brand names.</p>
+    <div class="anatomy" id="lesson-anatomy"></div>
+  </div>
+</section>
+
+<details class="batch" id="batch-box">
+  <summary><h2>Check a whole list</h2><span class="faint small">Up to {{ max_batch }} addresses, one per line</span></summary>
+  <label for="batch" class="sr">Addresses, one per line</label>
+  <textarea id="batch" spellcheck="false" placeholder="https://www.example.com&#10;http://secure-login.example.xyz/verify"></textarea>
+  <div class="row">
+    <span class="faint small">Uses the model and settings selected above.</span>
+    <button type="button" class="btn small" id="batch-btn">Check all</button>
+  </div>
+  <div id="batch-out"></div>
+</details>
+{% endblock %}
+{% block scripts %}
+<script>
+  window.PG = {safeBelow: {{ safe_below }}, phishingFrom: {{ phishing_from }}};
+</script>
+<script src="{{ url_for('static', filename='app.js') }}"></script>
+{% endblock %}

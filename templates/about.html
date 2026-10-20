@@ -1,0 +1,51 @@
+{% extends "base.html" %}
+{% block title %}How it works{% endblock %}
+{% block content %}
+<header class="page-head">
+  <h1>How PhishGuard decides</h1>
+  <p>Prototype for the project "AI-Based Phishing URL Detection: A Comparative Analysis of Machine Learning Models". It reads only the text of the address, so checking a dangerous link here is safe and works without internet.</p>
+</header>
+
+<section class="block">
+  <div class="layers">
+    <div>
+      <h3>1. Trusted sites</h3>
+      <p>{{ "{:,}".format(n_trusted) }} registered domains of popular websites are reported as legitimate straight away. Free hosting, link shorteners and file-sharing areas are left out, because anyone can publish there. You can switch this off on the check page.</p>
+    </div>
+    <div>
+      <h3>2. Machine learning</h3>
+      <p>{{ meta.models[meta.best_model].label }}, the best of five models by F1, scores the host name from 0 to 100% phishing. Below {{ (safe_below * 100)|int }}% is legitimate, {{ (safe_below * 100)|int }} to {{ (phishing_from * 100)|int }}% suspicious, above {{ (phishing_from * 100)|int }}% phishing.</p>
+    </div>
+    <div>
+      <h3>3. One fixed rule</h3>
+      <p>A shortened link (bit.ly, tinyurl.com and similar) is never called legitimate, because its destination is hidden. It is shown as suspicious at least.</p>
+    </div>
+  </div>
+  <p class="faint small" style="margin-top:16px">The warnings under each result explain what to look at in the address. They do not change the score.</p>
+</section>
+
+<section class="block prose">
+  <h2>Data</h2>
+  <ul>
+    <li><strong>PhiUSIIL Phishing URL dataset</strong> (Prasad &amp; Chandra, UCI Machine Learning Repository, dataset 967): 235,795 labelled URLs. Taken from a public GitHub mirror because the UCI site was not reachable from the build environment.</li>
+    <li><strong>Cisco Umbrella top-1 million list</strong>: real host names such as <code>mail.google.com</code>, added as legitimate examples with sub-domains, which PhiUSIIL lacks.</li>
+    <li><strong>Top-10,000 domains</strong> (Alexa-based ranking, GitHub repository zer0h/top-1000000-domains): the trusted-sites list.</li>
+  </ul>
+  <p>The synopsis planned OpenPhish and Tranco. Neither was reachable from the build environment, so the sources above were used instead.</p>
+</section>
+
+<section class="block prose">
+  <h2>Limitations</h2>
+  <ul>
+    <li><strong>Dataset bias.</strong> Every legitimate PhiUSIIL address is a bare <code>https://www.&lt;domain&gt;</code> home page, so a model given the full address learns a shortcut. The app's model reads the host name only, so it cannot score lures that sit in the path; the warnings still point them out.</li>
+    <li><strong>Hacked ordinary sites.</strong> A phishing page placed on a normal small-business site has a normal-looking address and is often missed.</li>
+    <li><strong>Trusted platforms can be abused.</strong> A phishing form inside a shared document on a trusted site cannot be caught from the address.</li>
+    <li><strong>Lists age.</strong> The trusted list is a snapshot, and a popular domain can expire or change hands.</li>
+    <li><strong>No host-based features.</strong> Domain age (WHOIS) and DNS records were not used, to keep checks instant and offline.</li>
+  </ul>
+</section>
+
+<section class="block">
+  <p class="faint small">Models trained {{ meta.created }} with Python {{ meta.python }}, scikit-learn {{ meta.sklearn }} and XGBoost {{ meta.xgboost }}. Interface set in Atkinson Hyperlegible Next and Mono (SIL Open Font License), typefaces designed to keep look-alike characters such as l, 1 and I distinct.</p>
+</section>
+{% endblock %}

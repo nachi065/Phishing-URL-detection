@@ -1,0 +1,42 @@
+# Hand-written URLs for a qualitative sanity check (NOT part of the metrics).
+# kind=real_legit: real, well-known public pages written from memory (never fetched).
+# kind=synthetic_phish: made-up addresses built with typical phishing patterns. Any
+#   resemblance to a real registered domain is accidental. Do not open them.
+url,expected,kind
+https://www.google.com,legitimate,real_legit
+https://mail.google.com/mail/u/0/,legitimate,real_legit
+https://github.com/pallets/flask,legitimate,real_legit
+https://en.wikipedia.org/wiki/Phishing,legitimate,real_legit
+https://www.amazon.in/gp/bestsellers,legitimate,real_legit
+https://docs.python.org/3/library/urllib.parse.html,legitimate,real_legit
+https://scikit-learn.org/stable/,legitimate,real_legit
+https://www.onlinemanipal.com,legitimate,real_legit
+https://jaipur.manipal.edu,legitimate,real_legit
+https://www.irctc.co.in/nget/train-search,legitimate,real_legit
+https://www.incometax.gov.in/iec/foportal/,legitimate,real_legit
+https://www.flipkart.com,legitimate,real_legit
+https://www.zomato.com/dubai,legitimate,real_legit
+https://www.noon.com/uae-en/,legitimate,real_legit
+https://www.emiratesnbd.com/en,legitimate,real_legit
+https://www.dewa.gov.ae/en,legitimate,real_legit
+https://u.ae/en,legitimate,real_legit
+https://apwg.org/trendsreports/,legitimate,real_legit
+https://archive.ics.uci.edu/dataset/967,legitimate,real_legit
+https://tranco-list.eu,legitimate,real_legit
+https://www.hdfcbank.com,legitimate,real_legit
+https://onlinesbi.sbi,legitimate,real_legit
+http://paypal.com.account-verify-secure.xyz/login,phishing,synthetic_phish
+http://192.168.10.5/hdfc/netbanking/login.php,phishing,synthetic_phish
+https://secure-login-appleid.top/verify,phishing,synthetic_phish
+https://sbi-kyc-update.online/kyc,phishing,synthetic_phish
+http://emiratesnbd-secure-update.site/otp,phishing,synthetic_phish
+https://microsoft-office365-signin.web.app/,phishing,synthetic_phish
+https://amazon-refund-claim.weeblysite.com/,phishing,synthetic_phish
+http://bit.ly/3xYzAbc,phishing,synthetic_phish
+http://www.netflix-billing-update.com/account,phishing,synthetic_phish
+https://metamask-wallet-restore.pages.dev/,phishing,synthetic_phish
+https://xn--pypal-4ve.com/signin,phishing,synthetic_phish
+http://login.microsoftonline.com.auth-check.ru/,phishing,synthetic_phish
+https://dhl-parcel-redelivery.info/track,phishing,synthetic_phish
+http://verify-account-wellsfargo.com-secure.cc/,phishing,synthetic_phish
+https://q8x7k2-login.duckdns.org/,phishing,synthetic_phish
