@@ -4,32 +4,35 @@ DCA3202 capstone: *AI-Based Phishing URL Detection: A Comparative Analysis of Ma
 
 This folder is a new, self-contained codebase. The earlier Flask app in the repository root is left untouched.
 
-**Build status:** step 1 of 2 is done (`sanitizer.py`, `features.py`, `data_pipeline.py`, tests). `train_eval.py` and `app.py` come in step 2.
+**Build status:** complete. It has the data pipeline, features, the five-model benchmark with hypothesis tests, and the Streamlit app, with 34 offline tests.
 
 ## Folder structure
 
 ```
 soc_prototype/
-├── app.py                      # (step 2) Streamlit dashboard: Inspector, Batch scanner, Benchmark tabs
-├── train_eval.py               # (step 2) 5-model benchmark, hypothesis test, 300-DPI charts
+├── app.py                      # Streamlit dashboard: Inspector, Batch scanner, Benchmark tabs
+├── train_eval.py               # 5-model benchmark, hypothesis tests, 300-DPI charts, model bundle
 ├── requirements.txt
 ├── pytest.ini
 ├── socguard/                   # the library the app and training script import
 │   ├── sanitizer.py            # Zero-touch Privacy Guard: strip/redact, defang, safe pivots
 │   ├── features.py             # 31 lexical features + optional RDAP/DNS host lookups
 │   ├── data_pipeline.py        # loaders, cleaning, domain-grouped split, leakage/shortcut audits
+│   ├── model_io.py             # save/load the model bundle, local explanations
+│   ├── audit.py                # SQLite audit log + JSON IOC report
 │   └── lists.py                # curated keywords, brands, shorteners, hosting platforms
 ├── tests/
-│   └── test_step1.py           # 27 offline tests
+│   ├── test_step1.py           # 27 tests: sanitizer, features, pipeline
+│   └── test_step2.py           # 7 tests: statistics, training run, bundle, audit log, app
 ├── data/
 │   ├── raw/                    # put openphish feed.txt, tranco.csv, PhiUSIIL CSV here (git-ignored)
 │   └── processed/              # train.csv, test.csv, external_validation.csv, data_report.json
 ├── cache/host_lookup.json      # RDAP/DNS cache (created on first lookup)
 ├── outputs/
-│   ├── charts/                 # (step 2) 300-DPI PNGs for the report
-│   ├── models/                 # (step 2) winning model, scaler, feature schema
-│   └── reports/                # (step 2) benchmark CSV/Markdown, hypothesis tests
-└── audit_logs.db               # (step 2) SQLite scan log, created by the app
+│   ├── charts/                 # 300-DPI PNGs for the report
+│   ├── models/                 # winning model, scaler.joblib, feature_schema.joblib/.json
+│   └── reports/                # benchmark CSV/Markdown, CV folds, hypothesis tests, run_info
+└── audit_logs.db               # SQLite scan log, created by the app (git-ignored)
 ```
 
 ## Quick start (Windows PowerShell)
@@ -40,11 +43,15 @@ py -m venv .venv
 .venv\Scripts\Activate.ps1
 pip install -r requirements.txt
 
-python -m pytest                                  # 27 offline tests
+python -m pytest                                  # 34 offline tests (about 1 minute)
 python -m socguard.sanitizer                      # demo of the Privacy Guard
 python -m socguard.features                       # prints the feature table + a demo
 python -m socguard.data_pipeline --sample         # synthetic data -> data/processed/
+python train_eval.py                              # benchmark -> outputs/
+streamlit run app.py                              # opens the dashboard in the browser
 ```
+
+`python train_eval.py --sample` does the synthetic data step and the benchmark in one go. Useful options: `--max-train 0` uses every training row (SVM becomes slow), `--no-tune` skips tuning, `--balance smote` switches to SMOTE, and `--scopes host` runs one feature scope only.
 
 With real data:
 
@@ -82,6 +89,37 @@ The Cisco Umbrella list (`rank,domain`, zipped) can be passed to `--tranco` beca
 | has a path | 27.1 % | 0 % |
 
 234,689 rows after cleaning (1,104 duplicates and 2 label conflicts removed). The grouped 80/20 split gave 187,751 / 46,938 rows with 0 shared domains and 42.5 % phishing on both sides. Because of the gaps above, the host-scope features should be the headline result, with full-URL features reported as the comparison.
+
+## Benchmark method (train_eval.py)
+
+* The same features and preprocessing (a StandardScaler inside each fold) are used for every model: Logistic Regression, Decision Tree, Random Forest, SVM (RBF) and XGBoost.
+* Light tuning uses a small grid with grouped 3-fold CV on a 5,000-row grouped subsample, optimising F1.
+* The models are then compared with 5-fold stratified, domain-grouped CV, and evaluated once on the untouched hold-out test set.
+* **Model selection:** the deployed model has the highest mean CV F2-score. F2 counts recall twice as much as precision, and the test set is not used to choose.
+* **Hypothesis tests:** the better ensemble (Random Forest or XGBoost) is compared with the Logistic Regression baseline using:
+  * the corrected resampled t-test on the CV folds (Nadeau and Bengio, 2003),
+  * the exact McNemar test on the test set (Dietterich, 1998),
+  * a bootstrap confidence interval for the difference in recall.
+* **SVM probabilities:** these come from `CalibratedClassifierCV(SVC(), method="sigmoid", ensemble=False)`. scikit-learn 1.9 deprecates `SVC(probability=True)` and recommends this replacement. Both use Platt scaling.
+* **Latency** is reported twice: one URL at a time including feature extraction (what the inspector does), and model-only in batch. The figures depend on the machine they were measured on.
+* **Saved model:** XGBoost is saved with its own JSON format, because a pickled XGBoost model failed to load on Windows with Python 3.14 in the earlier build. Other models use joblib.
+
+## Committed results (PhiUSIIL, run 2026-11-20)
+
+`outputs/` contains a real run so the app works straight after cloning. The run used PhiUSIIL as the main dataset, because OpenPhish and Tranco could not be downloaded from the build environment. Training used a grouped subsample of 18,775 of the 187,751 training rows (`--max-train 20000`). All 46,938 hold-out rows were used for testing.
+
+| Scope | Best model by CV F2 | Test recall | Test F1 | Test ROC-AUC |
+|---|---|---|---|---|
+| Host-name features (deployed) | XGBoost | 0.681 | 0.783 | 0.855 |
+| Full-URL features | XGBoost | 0.994 | 0.997 | 0.999 |
+
+How to read this:
+
+* The gap between the two rows is the dataset shortcut found by the audit, not real detection skill. The host-name result is the honest one.
+* In the CV t-tests, XGBoost was not significantly better than Logistic Regression on recall (one-sided p = 0.35 for host features).
+* McNemar did find a difference in the two models' overall error rates on the test set (p = 0.0002), but the recall gain is only +0.2 percentage points.
+
+The full numbers are in `outputs/reports/`. Single-URL latency for Random Forest (about 60 to 75 ms) is inflated by its `n_jobs=-1` setting, which adds overhead when predicting one row.
 
 ## Features
 
@@ -128,6 +166,7 @@ Generated with `python -m socguard.features`:
 
 ## Things to verify (not tested from the build environment)
 
+- `streamlit.testing` (used in `test_step2.py`) is newer Streamlit API. If that one test fails after a Streamlit upgrade, check the Streamlit docs.
 - The RDAP lookup (`https://rdap.org/domain/<name>`) and the Netcraft pivot URL format could not be reached from the build environment's network. Check both on your own connection before the demo.
 - The CheckPhish pivot links to the site's home page, because I could not confirm a URL format that pre-fills a domain.
 - Tests passed on Linux with Python 3.13 and 3.14; Windows has not been tested yet.

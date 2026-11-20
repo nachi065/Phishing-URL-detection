@@ -214,6 +214,8 @@ def parse_url(raw: str) -> ParsedURL:
     if raw is None or not str(raw).strip():
         raise ValueError("empty URL")
     raw = str(raw).strip()
+    if any(c.isspace() for c in raw):
+        raise ValueError("a URL cannot contain whitespace")
     m = _SCHEME.match(raw)
     scheme = m.group(1).lower() if m else ""
     url = raw if m else "http://" + raw
@@ -231,6 +233,8 @@ def parse_url(raw: str) -> ParsedURL:
     except ValueError:
         port = None
     ipv = _ip_version(host)
+    if not ipv and ("." not in host or not re.fullmatch(r"[a-z0-9._-]+", host)):
+        raise ValueError(f"not a valid domain name: {host[:80]!r}")
     if ipv:
         sub, sld, suffix, root = "", host, "", host
     else:

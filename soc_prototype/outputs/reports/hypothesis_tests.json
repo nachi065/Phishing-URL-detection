@@ -1,0 +1,76 @@
+[
+  {
+    "scope": "host",
+    "winner_by_cv_f2": "XGBoost",
+    "best_ensemble": "XGBoost",
+    "baseline": "Logistic Regression",
+    "alpha": 0.05,
+    "corrected_t_tests": {
+      "recall": {
+        "mean_diff": 0.003630007139481628,
+        "t": 0.4115120536509701,
+        "df": 4,
+        "p_one_sided": 0.350895718016562
+      },
+      "f1": {
+        "mean_diff": 0.0036689579385254857,
+        "t": 0.6284919627743925,
+        "df": 4,
+        "p_one_sided": 0.2818919023475993
+      },
+      "roc_auc": {
+        "mean_diff": 0.005193162191580192,
+        "t": 0.6699906927535519,
+        "df": 4,
+        "p_one_sided": 0.26977820437175304
+      }
+    },
+    "mcnemar": {
+      "a_right_b_wrong": 684,
+      "a_wrong_b_right": 554,
+      "p_two_sided": 0.00024312582537679248
+    },
+    "test_recall_diff": 0.0022536057692307265,
+    "test_recall_diff_95ci": [
+      4.902700256450572e-05,
+      0.004533243890375845
+    ]
+  },
+  {
+    "scope": "full",
+    "winner_by_cv_f2": "SVM (RBF)",
+    "best_ensemble": "XGBoost",
+    "baseline": "Logistic Regression",
+    "alpha": 0.05,
+    "corrected_t_tests": {
+      "recall": {
+        "mean_diff": 0.0010016434130640794,
+        "t": 0.9503270376127405,
+        "df": 4,
+        "p_one_sided": 0.1978798958016957
+      },
+      "f1": {
+        "mean_diff": 0.0002548852795581702,
+        "t": 0.5559644552185594,
+        "df": 4,
+        "p_one_sided": 0.30393283332158394
+      },
+      "roc_auc": {
+        "mean_diff": 4.114179440710686e-05,
+        "t": 0.09013848926358822,
+        "df": 4,
+        "p_one_sided": 0.46625516120298743
+      }
+    },
+    "mcnemar": {
+      "a_right_b_wrong": 71,
+      "a_wrong_b_right": 33,
+      "p_two_sided": 0.000247115841064573
+    },
+    "test_recall_diff": 0.0023537660256409687,
+    "test_recall_diff_95ci": [
+      0.0015083546205542642,
+      0.0032457490939283655
+    ]
+  }
+]

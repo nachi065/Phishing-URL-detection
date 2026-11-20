@@ -5,6 +5,4 @@ data/processed/*
 !data/processed/.gitkeep
 cache/*
 !cache/.gitkeep
-outputs/models/*
-!outputs/models/.gitkeep
 audit_logs.db

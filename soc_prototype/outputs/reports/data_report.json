@@ -1,0 +1,58 @@
+{
+  "seed": 42,
+  "test_size_requested": 0.2,
+  "cleaning": {
+    "input_rows": 235795,
+    "dropped_empty_or_too_long": 0,
+    "dropped_unparseable": 0,
+    "dropped_exact_duplicates": 1104,
+    "dropped_label_conflicts": 2,
+    "groups_with_both_labels": 105,
+    "output_rows": 234689,
+    "class_counts": {
+      "legitimate": 134849,
+      "phishing": 99840
+    },
+    "source_counts": {
+      "phiusiil": 234689
+    }
+  },
+  "leakage_audit": {
+    "shared_groups": 0,
+    "shared_hosts": 0,
+    "shared_urls": 0,
+    "train_rows": 187751,
+    "test_rows": 46938,
+    "train_groups": 158163,
+    "test_groups": 39545,
+    "train_phishing_share": 0.4254,
+    "test_phishing_share": 0.4254
+  },
+  "shortcut_audit": {
+    "https": {
+      "phishing_share": 0.484,
+      "legitimate_share": 1.0
+    },
+    "www": {
+      "phishing_share": 0.417,
+      "legitimate_share": 1.0
+    },
+    "has_path": {
+      "phishing_share": 0.271,
+      "legitimate_share": 0.0
+    },
+    "has_query": {
+      "phishing_share": 0.061,
+      "legitimate_share": 0.0
+    },
+    "median_length": {
+      "phishing": 34.0,
+      "legitimate": 27.0
+    },
+    "flagged_shortcuts": [
+      "https",
+      "www"
+    ],
+    "recommendation": "Report host-scope features as the main result and full-URL scope as a comparison."
+  }
+}

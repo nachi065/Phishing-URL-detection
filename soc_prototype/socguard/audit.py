@@ -1,0 +1,110 @@
+"""SQLite audit log and JSON Indicator-of-Compromise (IOC) export.
+
+Only privacy-stripped data is stored: the sanitised URL, its root domain, the
+verdict and the score. The raw URL never reaches the database or the export,
+so the audit trail itself cannot leak victim e-mails, tokens or session IDs.
+"""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+import uuid
+from contextlib import closing
+from datetime import datetime, timezone
+from pathlib import Path
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS scans (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    ts_utc TEXT NOT NULL,
+    batch_id TEXT NOT NULL,
+    mode TEXT NOT NULL,               -- 'single' or 'batch'
+    safe_url TEXT NOT NULL,           -- sanitised (privacy-stripped) URL
+    root_domain TEXT,
+    verdict TEXT NOT NULL,            -- 'phishing', 'benign' or 'error'
+    phishing_probability REAL,
+    model_name TEXT,
+    model_scope TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_scans_batch ON scans(batch_id);
+"""
+
+
+def now_utc() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def new_batch_id() -> str:
+    return uuid.uuid4().hex[:12]
+
+
+def connect(db_path: str | Path = "audit_logs.db") -> sqlite3.Connection:
+    con = sqlite3.connect(str(db_path))
+    con.executescript(SCHEMA)
+    return con
+
+
+def log_scans(db_path, rows: list[dict], *, batch_id: str, mode: str,
+              model_name: str, model_scope: str) -> int:
+    """rows: dicts with safe_url, root_domain, verdict, phishing_probability."""
+    ts = now_utc()
+    with closing(connect(db_path)) as con, con:   # close the file handle (Windows locks it)
+        con.executemany(
+            "INSERT INTO scans (ts_utc, batch_id, mode, safe_url, root_domain, verdict,"
+            " phishing_probability, model_name, model_scope) VALUES (?,?,?,?,?,?,?,?,?)",
+            [(ts, batch_id, mode, r["safe_url"], r.get("root_domain"), r["verdict"],
+              r.get("phishing_probability"), model_name, model_scope) for r in rows])
+    return len(rows)
+
+
+def recent_scans(db_path, limit: int = 200):
+    import pandas as pd
+
+    with closing(connect(db_path)) as con:
+        return pd.read_sql_query(
+            "SELECT ts_utc, batch_id, mode, safe_url, root_domain, verdict,"
+            " ROUND(phishing_probability, 4) AS phishing_probability, model_name"
+            " FROM scans ORDER BY id DESC LIMIT ?", con, params=(limit,))
+
+
+def build_ioc_report(results: list[dict], *, batch_id: str, model_name: str,
+                     model_scope: str, threshold: float, include_benign: bool = False) -> dict:
+    """Structured JSON report of URLs judged phishing.
+
+    This is a simple project-specific format, not STIX/MISP. Indicators are
+    defanged so they cannot be clicked by accident when the file is opened.
+    """
+    indicators = []
+    for r in results:
+        if r["verdict"] != "phishing" and not include_benign:
+            continue
+        indicators.append({
+            "type": "url",
+            "value_defanged": r["defanged_url"],
+            "root_domain": r["root_domain"],
+            "verdict": r["verdict"],
+            "phishing_probability": r["phishing_probability"],
+            "risk_factors": r.get("risk_factors", []),
+            "privacy": {"removed_tracking": r.get("removed_tracking", []),
+                        "redacted_params": r.get("redacted_params", [])},
+        })
+    n_ph = sum(r["verdict"] == "phishing" for r in results)
+    return {
+        "report_type": "phishing-url-ioc-report",
+        "generated_utc": now_utc(),
+        "batch_id": batch_id,
+        "generator": {"tool": "SOC-Lite Phishing URL Analyst", "model": model_name,
+                      "feature_scope": model_scope, "decision_threshold": threshold,
+                      "analysis": "static lexical analysis only; no URL was fetched"},
+        "summary": {"urls_scanned": len(results), "phishing": n_ph,
+                    "benign": sum(r["verdict"] == "benign" for r in results),
+                    "errors": sum(r["verdict"] == "error" for r in results),
+                    "unique_phishing_domains": len({r["root_domain"] for r in results
+                                                    if r["verdict"] == "phishing"})},
+        "indicators": indicators,
+    }
+
+
+def ioc_json(report: dict) -> str:
+    return json.dumps(report, indent=2, ensure_ascii=False)

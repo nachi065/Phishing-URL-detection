@@ -1,0 +1,99 @@
+"""Offline tests for train_eval.py, model_io.py, audit.py and the Streamlit app.
+
+The end-to-end test trains all five models on a small synthetic sample
+(no tuning), so it takes about a minute.
+"""
+
+import json
+import os
+
+import numpy as np
+import pytest
+
+import train_eval as te
+from socguard import data_pipeline as dp
+from socguard.audit import build_ioc_report, log_scans, recent_scans
+from socguard.model_io import load_bundle
+
+
+def test_corrected_ttest_direction_and_correction():
+    a, b = [0.95, 0.96, 0.94, 0.95, 0.97], [0.90, 0.91, 0.90, 0.92, 0.91]
+    t = te.corrected_resampled_ttest(a, b, n_train=800, n_test=200)
+    assert t["mean_diff"] > 0 and t["p_one_sided"] < 0.05 and t["df"] == 4
+    # the correction makes the test more conservative than the plain paired t-test
+    from scipy import stats
+    plain = stats.ttest_rel(a, b, alternative="greater").pvalue
+    assert t["p_one_sided"] > plain
+
+
+def test_mcnemar_counts():
+    y = np.array([1, 1, 0, 0, 1, 0])
+    a = np.array([1, 1, 0, 0, 0, 0])
+    b = np.array([1, 0, 0, 1, 0, 0])
+    r = te.mcnemar_exact(y, a, b)
+    assert r["a_right_b_wrong"] == 2 and r["a_wrong_b_right"] == 0
+
+
+def test_grouped_subsample_keeps_groups():
+    df, _ = dp.clean_dataset(dp.generate_synthetic(1200, seed=2))
+    sub = te.grouped_subsample(df, 300)
+    assert len(sub) < len(df)
+    full_counts = df.groupby("group").size()
+    sub_counts = sub.groupby("group").size()
+    assert (sub_counts == full_counts[sub_counts.index]).all()
+
+
+@pytest.fixture(scope="module")
+def trained(tmp_path_factory):
+    root = tmp_path_factory.mktemp("run")
+    data, out = root / "data", root / "outputs"
+    dp.build_dataset(sample=True, n_sample=900, out_dir=data)
+    te.main(["--data", str(data), "--out", str(out), "--no-tune", "--max-train", "600",
+             "--latency-urls", "20", "--importance-rows", "200"])
+    return out
+
+
+def test_train_eval_outputs(trained):
+    for scope in ("host", "full"):
+        for stem in ("roc_curves", "confusion_matrices", "metric_comparison",
+                     "feature_importance", "cv_recall_folds"):
+            assert (trained / "charts" / f"{stem}_{scope}.png").exists()
+        assert (trained / "reports" / f"benchmark_{scope}.md").exists()
+    hyp = json.loads((trained / "reports" / "hypothesis_tests.json").read_text())
+    assert {h["scope"] for h in hyp} == {"host", "full"}
+    assert (trained / "charts" / "scope_comparison.png").exists()
+
+
+def test_bundle_roundtrip_and_explain(trained):
+    b = load_bundle(trained / "models")
+    p = b.predict_proba(["https://www.wikipedia.org/", "http://paypal.com.verify-acct.xyz/login"])
+    assert p.shape == (2,) and ((0 <= p) & (p <= 1)).all()
+    ex = b.explain("http://paypal.com.verify-acct.xyz/login")
+    assert all({"feature", "contribution"} <= set(e) for e in ex)
+
+
+def test_audit_log_and_ioc(tmp_path):
+    rows = [{"safe_url": "http://evil.xyz/REDACTED", "defanged_url": "hxxp://evil[.]xyz/REDACTED",
+             "root_domain": "evil.xyz", "verdict": "phishing", "phishing_probability": 0.97},
+            {"safe_url": "https://ok.org/", "defanged_url": "hxxps://ok[.]org/",
+             "root_domain": "ok.org", "verdict": "benign", "phishing_probability": 0.02}]
+    db = tmp_path / "a.db"
+    assert log_scans(db, rows, batch_id="b1", mode="batch", model_name="m", model_scope="host") == 2
+    assert len(recent_scans(db)) == 2
+    rep = build_ioc_report(rows, batch_id="b1", model_name="m", model_scope="host", threshold=0.5)
+    assert rep["summary"]["phishing"] == 1 and len(rep["indicators"]) == 1
+    assert "[.]" in rep["indicators"][0]["value_defanged"]
+
+
+def test_streamlit_app_runs(trained, tmp_path, monkeypatch):
+    from streamlit.testing.v1 import AppTest
+
+    monkeypatch.setenv("SOCGUARD_OUTPUTS", str(trained))
+    monkeypatch.setenv("SOCGUARD_DB", str(tmp_path / "audit.db"))
+    at = AppTest.from_file(os.path.join(os.path.dirname(te.__file__), "app.py"), default_timeout=60)
+    at.run()
+    assert not at.exception
+    at.text_input[0].set_value("http://paypal.com.secure-login.xyz/verify")
+    at.button[0].click().run()
+    assert not at.exception
+    assert any("Verdict" in e.value for e in at.error) or any("Verdict" in e.value for e in at.success)

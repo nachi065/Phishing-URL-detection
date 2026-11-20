@@ -1,0 +1,35 @@
+{
+  "seed": 42,
+  "args": {
+    "data": "/home/user/repo/soc_prototype/data/processed",
+    "out": "/home/user/repo/soc_prototype/outputs",
+    "sample": false,
+    "scopes": [
+      "host",
+      "full"
+    ],
+    "deploy_scope": "host",
+    "balance": "class_weight",
+    "folds": 5,
+    "max_train": 20000,
+    "tune": true,
+    "tune_rows": 5000,
+    "latency_urls": 200,
+    "importance_rows": 5000
+  },
+  "train_rows_available": 187751,
+  "train_rows_used": 18775,
+  "test_rows": 46938,
+  "external_rows": 0,
+  "sources": {
+    "phiusiil": 187751
+  },
+  "deployed": {
+    "scope": "host",
+    "model": "XGBoost"
+  },
+  "winners": {
+    "host": "XGBoost",
+    "full": "SVM (RBF)"
+  }
+}

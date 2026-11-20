@@ -198,6 +198,8 @@ def _split(raw: str):
         raise UnsafeInputError("Empty URL.")
     if len(raw) > MAX_URL_LENGTH:
         raise UnsafeInputError(f"URL longer than {MAX_URL_LENGTH} characters.")
+    if any(c.isspace() for c in raw):
+        raise UnsafeInputError("A URL cannot contain spaces.")
     raw = refang(raw)
     if not _SCHEME.match(raw):
         raw = "http://" + raw

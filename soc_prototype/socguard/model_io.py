@@ -1,0 +1,147 @@
+"""Saving, loading and explaining the deployed model ("model bundle").
+
+The bundle is three files in outputs/models/:
+
+* scaler.joblib          - the StandardScaler fitted on the training data
+* model.joblib           - the winning classifier (scikit-learn models), or
+  model_xgboost.json     - for XGBoost, saved with XGBoost's own save_model()
+                           in JSON format. A pickled XGBoost model can fail to
+                           load under a different Python/XGBoost version, while
+                           the JSON format is designed to be portable.
+* feature_schema.joblib  - (and a readable feature_schema.json copy) the
+                           ordered feature names, feature scope, decision
+                           threshold, label meaning, baseline values used for
+                           explanations, and library versions.
+
+The app loads only this bundle; it never retrains.
+"""
+
+from __future__ import annotations
+
+import json
+import platform
+from dataclasses import dataclass
+from pathlib import Path
+
+import joblib
+import numpy as np
+import pandas as pd
+
+from .features import extract_features, extract_features_df
+
+SCHEMA_VERSION = 1
+
+
+@dataclass
+class ModelBundle:
+    model: object
+    scaler: object
+    schema: dict
+
+    @property
+    def features(self) -> list[str]:
+        return self.schema["features"]
+
+    @property
+    def scope(self) -> str:
+        return self.schema["scope"]
+
+    @property
+    def threshold(self) -> float:
+        return float(self.schema.get("threshold", 0.5))
+
+    # ------------------------------------------------------------ scoring
+    def _proba_from_frame(self, X: pd.DataFrame) -> np.ndarray:
+        Xs = self.scaler.transform(X[self.features].astype(float))
+        return self.model.predict_proba(Xs)[:, 1]
+
+    def features_for(self, urls) -> pd.DataFrame:
+        return extract_features_df(urls, scope=self.scope)[self.features]
+
+    def predict_proba(self, urls) -> np.ndarray:
+        """Probability of phishing for each URL (the URL string is never fetched)."""
+        return self._proba_from_frame(self.features_for(urls))
+
+    # ------------------------------------------------------- explanation
+    def explain(self, url: str, top_k: int = 6) -> list[dict]:
+        """Local, model-agnostic explanation by feature substitution.
+
+        For each feature, its value is replaced by the median value of
+        *legitimate* training URLs and the phishing probability is
+        recomputed. The drop in probability is that feature's contribution:
+        "how much less risky would this URL look if this one property were
+        typical of a legitimate URL?". Works for every model type, but it
+        looks at one feature at a time and ignores interactions, so treat it
+        as a guide, not proof.
+        """
+        row = pd.DataFrame([extract_features(url, scope=self.scope)])[self.features]
+        base_p = float(self._proba_from_frame(row)[0])
+        baseline = self.schema["legit_medians"]
+        variants = []
+        for f in self.features:
+            v = row.copy()
+            v.loc[:, f] = baseline[f]
+            variants.append(v)
+        probs = self._proba_from_frame(pd.concat(variants, ignore_index=True))
+        out = []
+        for f, p in zip(self.features, probs):
+            delta = base_p - float(p)
+            if abs(delta) >= 0.005:
+                out.append({"feature": f, "value": row.iloc[0][f],
+                            "typical_legit_value": baseline[f],
+                            "contribution": round(delta, 4)})
+        out.sort(key=lambda d: d["contribution"], reverse=True)
+        return out[:top_k]
+
+
+def _versions() -> dict:
+    import sklearn
+    vers = {"python": platform.python_version(), "scikit-learn": sklearn.__version__,
+            "numpy": np.__version__, "pandas": pd.__version__}
+    try:
+        import xgboost
+        vers["xgboost"] = xgboost.__version__
+    except ImportError:
+        pass
+    return vers
+
+
+def save_bundle(out_dir: str | Path, model, scaler, *, model_name: str, features: list[str],
+                scope: str, threshold: float, legit_medians: dict, extra: dict | None = None) -> Path:
+    out = Path(out_dir)
+    out.mkdir(parents=True, exist_ok=True)
+    for old in ("model.joblib", "model_xgboost.json"):
+        (out / old).unlink(missing_ok=True)
+    is_xgb = type(model).__name__ == "XGBClassifier"
+    if is_xgb:
+        model.save_model(str(out / "model_xgboost.json"))
+        model_file = "model_xgboost.json"
+    else:
+        joblib.dump(model, out / "model.joblib")
+        model_file = "model.joblib"
+    joblib.dump(scaler, out / "scaler.joblib")
+    schema = {
+        "schema_version": SCHEMA_VERSION, "model_name": model_name, "model_file": model_file,
+        "features": list(features), "scope": scope, "threshold": float(threshold),
+        "label_meaning": {"1": "phishing", "0": "legitimate"},
+        "legit_medians": {k: float(v) for k, v in legit_medians.items()},
+        "versions": _versions(), **(extra or {}),
+    }
+    joblib.dump(schema, out / "feature_schema.joblib")
+    (out / "feature_schema.json").write_text(json.dumps(schema, indent=2), encoding="utf-8")
+    return out
+
+
+def load_bundle(model_dir: str | Path) -> ModelBundle:
+    d = Path(model_dir)
+    schema = joblib.load(d / "feature_schema.joblib")
+    if schema.get("schema_version") != SCHEMA_VERSION:
+        raise ValueError("Model bundle was made by a different version; re-run train_eval.py.")
+    scaler = joblib.load(d / "scaler.joblib")
+    if schema["model_file"].endswith(".json"):
+        from xgboost import XGBClassifier
+        model = XGBClassifier()
+        model.load_model(str(d / schema["model_file"]))
+    else:
+        model = joblib.load(d / schema["model_file"])
+    return ModelBundle(model=model, scaler=scaler, schema=schema)
