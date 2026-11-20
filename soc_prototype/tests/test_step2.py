@@ -209,3 +209,27 @@ def test_batch_paste_box(trained, tmp_path, monkeypatch):
     assert not at.exception
     res = at.session_state["batch"]["results"]
     assert len(res) == 3 and res[2]["verdict"] == "error"
+
+
+def test_audit_stores_ml_verdict_and_external(tmp_path):
+    from socguard.audit import all_scans, connect, log_scans
+
+    db = tmp_path / "a.db"
+    row = {"safe_url": "http://x.example/", "root_domain": "x.example", "verdict": "phishing",
+           "phishing_probability": 0.2, "verdict_source": "external", "ml_verdict": "benign",
+           "external": [{"provider": "VirusTotal", "status": "malicious", "summary": "s", "sent": "domain"}]}
+    log_scans(db, [row], batch_id="b", mode="single", model_name="m", model_scope="host", threshold=0.5)
+    df = all_scans(db)
+    assert df.loc[0, "ml_verdict"] == "benign" and df.loc[0, "threshold"] == 0.5
+    assert json.loads(df.loc[0, "external"]) == [{"provider": "VirusTotal", "status": "malicious"}]
+    # an old database without the new columns is upgraded in place
+    import sqlite3
+    old = tmp_path / "old.db"
+    con = sqlite3.connect(old)
+    con.execute("CREATE TABLE scans (id INTEGER PRIMARY KEY AUTOINCREMENT, ts_utc TEXT NOT NULL, batch_id TEXT NOT "
+                "NULL, mode TEXT NOT NULL, safe_url TEXT NOT NULL, root_domain TEXT, verdict TEXT NOT NULL, "
+                "phishing_probability REAL, model_name TEXT, model_scope TEXT)")
+    con.commit()
+    con.close()
+    connect(old).close()
+    assert "external" in all_scans(old).columns

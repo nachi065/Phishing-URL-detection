@@ -26,7 +26,10 @@ CREATE TABLE IF NOT EXISTS scans (
     phishing_probability REAL,
     model_name TEXT,
     model_scope TEXT,
-    verdict_source TEXT               -- 'ml', 'feed' or 'ml+feed'
+    verdict_source TEXT,              -- 'ml', 'feed', 'ml+feed', 'external' or 'ml+external'
+    ml_verdict TEXT,                  -- the ML model's own verdict before feeds/external evidence
+    threshold REAL,                   -- decision threshold used for this scan
+    external TEXT                     -- JSON list of {provider, status} from external services, or NULL
 );
 CREATE INDEX IF NOT EXISTS idx_scans_batch ON scans(batch_id);
 """
@@ -44,22 +47,32 @@ def connect(db_path: str | Path = "audit_logs.db") -> sqlite3.Connection:
     con = sqlite3.connect(str(db_path))
     con.executescript(SCHEMA)
     cols = {r[1] for r in con.execute("PRAGMA table_info(scans)")}
-    if "verdict_source" not in cols:          # databases created by an older version
-        con.execute("ALTER TABLE scans ADD COLUMN verdict_source TEXT")
+    for name, kind in (("verdict_source", "TEXT"), ("ml_verdict", "TEXT"), ("threshold", "REAL"),
+                       ("external", "TEXT")):
+        if name not in cols:                  # databases created by an older version
+            con.execute(f"ALTER TABLE scans ADD COLUMN {name} {kind}")
     return con
 
 
+def _external_json(r: dict) -> str | None:
+    ext = r.get("external")
+    if not ext:
+        return None
+    return json.dumps([{"provider": e["provider"], "status": e["status"]} for e in ext])
+
+
 def log_scans(db_path, rows: list[dict], *, batch_id: str, mode: str,
-              model_name: str, model_scope: str) -> int:
+              model_name: str, model_scope: str, threshold: float | None = None) -> int:
     """rows: dicts with safe_url, root_domain, verdict, phishing_probability."""
     ts = now_utc()
     with closing(connect(db_path)) as con, con:   # close the file handle (Windows locks it)
         con.executemany(
             "INSERT INTO scans (ts_utc, batch_id, mode, safe_url, root_domain, verdict,"
-            " phishing_probability, model_name, model_scope, verdict_source)"
-            " VALUES (?,?,?,?,?,?,?,?,?,?)",
+            " phishing_probability, model_name, model_scope, verdict_source, ml_verdict, threshold, external)"
+            " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
             [(ts, batch_id, mode, r["safe_url"], r.get("root_domain"), r["verdict"],
-              r.get("phishing_probability"), model_name, model_scope, r.get("verdict_source"))
+              r.get("phishing_probability"), model_name, model_scope, r.get("verdict_source"),
+              r.get("ml_verdict"), threshold, _external_json(r))
              for r in rows])
     return len(rows)
 
@@ -81,7 +94,7 @@ def all_scans(db_path):
     with closing(connect(db_path)) as con:
         return pd.read_sql_query(
             "SELECT ts_utc, batch_id, mode, safe_url, root_domain, verdict, phishing_probability,"
-            " model_name, verdict_source FROM scans ORDER BY id", con)
+            " model_name, verdict_source, ml_verdict, threshold, external FROM scans ORDER BY id", con)
 
 
 def build_ioc_report(results: list[dict], *, batch_id: str, model_name: str,

@@ -10,7 +10,7 @@ This folder is the current build of the project: a self-contained codebase with 
 * the five-model benchmark with hypothesis tests and 300-DPI report charts;
 * threat-intel feeds;
 * a multipage Streamlit app: Dashboard, Test a URL, Batch Scanner, Scan History, Model Evaluation and Threat Intelligence, with light and dark themes;
-* 57 offline tests.
+* 58 offline tests.
 
 The app works on the text of a URL only. It never opens, fetches or renders a submitted URL.
 
@@ -30,7 +30,7 @@ py -m venv .venv
 .venv\Scripts\python -m streamlit run app.py
 ```
 
-`.venv\Scripts\python -m pytest -q` runs the 57 offline tests (about a minute). In PowerShell, the same commands work.
+`.venv\Scripts\python -m pytest -q` runs the 58 offline tests (about a minute). In PowerShell, the same commands work.
 
 **macOS / Linux:** run `./run.sh`, or:
 
@@ -125,7 +125,7 @@ soc_prototype/
 With the virtual environment active (`.venv\Scripts\activate` in Command Prompt, `.venv\Scripts\Activate.ps1` in PowerShell, `source .venv/bin/activate` on macOS/Linux):
 
 ```bat
-python -m pytest                                  # 57 offline tests (about 1 minute)
+python -m pytest                                  # 58 offline tests (about 1 minute)
 python -m socguard.sanitizer                      # demo of the Privacy Guard
 python -m socguard.features                       # prints the feature table + a demo
 python -m socguard.data_pipeline --sample         # synthetic data -> data/processed/
@@ -153,7 +153,7 @@ The Cisco Umbrella list (`rank,domain`, zipped) can be passed to `--tranco` beca
 
 | Page | What it shows |
 |---|---|
-| Dashboard | KPI tiles, verdicts per day, which source flagged each URL, score distribution against the threshold, most-flagged domains, impersonated brands, latest detections, the deployed model and feed health. |
+| Dashboard | Time-range filter (24 h, 7 days, 30 days, all); KPI tiles; verdicts per day; which source flagged each URL; *What the hybrid added* (ML verdict vs final verdict matrix); score distribution; threshold what-if; top risk signals and riskiest TLDs among flagged URLs; activity by day and hour; external reputation summary; a review queue of scores near the threshold; most-flagged domains, impersonated brands, latest detections, the deployed model and feed health. |
 | Test a URL | Sample inputs, a verdict banner, separate cards for the ML score, threat-feed evidence and the final rule-based decision, lexical/host signal tiles, rule indicators, Privacy Guard actions, and tabs with the exact score breakdown, feature vector, URL structure, pivots and Markdown/JSON downloads. |
 | Batch Scanner | URLs pasted one per line, or a CSV upload (a sample CSV is downloadable), scanned and logged to `audit_logs.db`, with a JSON IOC export. A label column (`label`, `is_phishing`, ...) grades the batch: ML-only and final-verdict precision, recall and F1. |
 | Scan History | The audit log with filters (verdict, source, mode, domain, date), row selection with a copyable URL, and CSV/JSON export of the filtered rows. |
@@ -305,4 +305,4 @@ Optional online checks next to the ML score: VirusTotal, Google Safe Browsing, U
 - `streamlit.testing` (used in `test_step2.py`) is newer Streamlit API. If that one test fails after a Streamlit upgrade, check the Streamlit docs.
 - The RDAP lookup (`https://rdap.org/domain/<name>`) and the Netcraft pivot URL format could not be reached from the build environment's network. Check both on your own connection before the demo.
 - The CheckPhish pivot links to the site's home page, because no URL format that pre-fills a domain could be confirmed.
-- Tests passed on Linux with Python 3.13 and 3.14. On Windows with Python 3.14, the earlier 42-test version passed. The current 57 tests, `run.bat` and the redesigned UI have not been run on Windows yet.
+- Tests passed on Linux with Python 3.13 and 3.14. On Windows with Python 3.14, the earlier 42-test version passed. The current 58 tests, `run.bat` and the redesigned UI have not been run on Windows yet.

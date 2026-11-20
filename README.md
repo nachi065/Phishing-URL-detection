@@ -6,7 +6,7 @@ Capstone project (DCA3202). The project trains and compares five machine-learnin
 
 | Folder | App | Status |
 |---|---|---|
-| [`soc_prototype/`](soc_prototype/README.md) | **SOC-Lite Phishing URL Analyst** (Streamlit) | **Current build (November 2026).** Six pages: Dashboard, Test a URL, Batch Scanner, Scan History, Model Evaluation and Threat Intelligence. It has a leak-free domain-grouped benchmark with hypothesis tests, an exact per-URL score breakdown (TreeSHAP), threat-intel feeds, optional API reputation checks (VirusTotal, Safe Browsing, URLhaus, AbuseIPDB, PhishTank), a privacy guard and a SQLite audit log. 57 offline tests. |
+| [`soc_prototype/`](soc_prototype/README.md) | **SOC-Lite Phishing URL Analyst** (Streamlit) | **Current build (November 2026).** Six pages: Dashboard, Test a URL, Batch Scanner, Scan History, Model Evaluation and Threat Intelligence. It has a leak-free domain-grouped benchmark with hypothesis tests, an exact per-URL score breakdown (TreeSHAP), threat-intel feeds, optional API reputation checks (VirusTotal, Safe Browsing, URLhaus, AbuseIPDB, PhishTank), a privacy guard and a SQLite audit log. 58 offline tests. |
 | repository root | **PhishGuard** (Flask) | First prototype (October 2026). It is kept for reference and documented below. |
 
 ### Start the current app (SOC-Lite)

@@ -364,7 +364,7 @@ def _run_inspection(raw: str) -> None:
         entry["rules"] = risk_factors(u)
         entry["features"] = extract_features(u, "full")
         log_scans(DB_PATH, [res], batch_id=new_batch_id(), mode="single",
-                  model_name=sch["model_name"], model_scope=sch["scope"])
+                  model_name=sch["model_name"], model_scope=sch["scope"], threshold=threshold)
     st.session_state["inspect_entry"] = entry
 
 
@@ -684,7 +684,7 @@ def page_batch():
             results = analyse(urls, bundle, threshold, intel)
         batch_id = new_batch_id()
         log_scans(DB_PATH, results, batch_id=batch_id, mode="batch",
-                  model_name=sch["model_name"], model_scope=sch["scope"])
+                  model_name=sch["model_name"], model_scope=sch["scope"], threshold=threshold)
         st.session_state["batch"] = {"id": batch_id, "results": results, "labels": labels}
     if "batch" not in st.session_state:
         return
@@ -1153,15 +1153,42 @@ def page_feeds():
 
 
 # ================================================================ page: dashboard
+SIGNAL_LABELS = {
+    "has_ipv4": "IP address host", "has_ipv6": "IP address host", "count_at": "'@' in URL",
+    "brand_impersonation": "Brand in wrong domain", "has_punycode": "Punycode host",
+    "suspicious_keyword_count": "Lure words", "is_shortener": "URL shortener", "is_hosting_platform": "Free hosting",
+    "risky_tld": "Risky TLD", "subdomain_count": "Many subdomains", "nonstandard_port": "Unusual port",
+    "hostname_entropy": "Random-looking domain", "url_length": "Long URL", "double_slash_in_path": "'//' redirect"}
+RANGES = {"24 h": pd.Timedelta(hours=24), "7 days": pd.Timedelta(days=7), "30 days": pd.Timedelta(days=30),
+          "All": None}
+
+
+def _url_parts(u: str):
+    try:
+        return parse_url(u)
+    except ValueError:
+        return None
+
+
 def page_dashboard():
     ui.page_header("Security Overview", "All scans from the local audit log, the deployed model and threat-feed "
                    "health. Static analysis only: submitted URLs are never opened.", "SOC-Lite Phishing URL Analyst")
+    rng = st.segmented_control("Time range", list(RANGES), default="All", key="dash_range") or "All"
     scans = all_scans(DB_PATH)
+    scans["ts"] = pd.to_datetime(scans["ts_utc"], utc=True)
+    if RANGES[rng] is not None:
+        scans = scans[scans["ts"] >= pd.Timestamp.now(tz="UTC") - RANGES[rng]]
     ok = scans[scans["verdict"] != "error"].copy()
     ok["verdict_source"] = ok["verdict_source"].fillna("ml")
+    # Scans logged before the ML verdict was stored: derive it from the score and the current threshold.
+    derived = ok["ml_verdict"].isna() & ok["phishing_probability"].notna()
+    ok.loc[derived, "ml_verdict"] = (ok.loc[derived, "phishing_probability"] >= threshold).map(
+        {True: "phishing", False: "benign"})
     n = len(ok)
     counts = ok["verdict"].value_counts()
     flagged_n = int(counts.get("phishing", 0) + counts.get("review", 0))
+    changed = ok[ok["ml_verdict"].notna() & (ok["ml_verdict"] != ok["verdict"])]
+    near = ok[(ok["phishing_probability"] - threshold).abs() <= 0.10]
     st.session_state["dashboard_total"] = n
     ui.kpi_tiles([
         {"label": "URLs scanned", "value": f"{n:,}", "note": f"{len(scans) - n} invalid inputs"},
@@ -1169,13 +1196,18 @@ def page_dashboard():
         {"label": "Suspicious", "value": f"{int(counts.get('review', 0)):,}", "tone": "review"},
         {"label": "Benign", "value": f"{int(counts.get('benign', 0)):,}", "tone": "benign"},
         {"label": "Flagged rate", "value": f"{flagged_n / n:.1%}" if n else "n/a"},
-        {"label": "Caught by feeds", "value": f"{int((ok['verdict_source'] == 'feed').sum()):,}", "tone": "feed"}])
+        {"label": "Changed by hybrid", "value": f"{len(changed):,}", "tone": "feed",
+         "note": "verdicts that feeds or services changed"},
+        {"label": "Review queue", "value": f"{near['safe_url'].nunique():,}", "tone": "review",
+         "note": "scores within 10 points of the threshold"}])
 
     if n == 0:
-        st.info("No scans yet. Use Test a URL or Batch Scanner and the charts will appear here.",
+        st.info("No scans in this time range. Use Test a URL or Batch Scanner and the charts will appear here.",
                 icon=":material/insights:")
     else:
-        ok["date"] = pd.to_datetime(ok["ts_utc"]).dt.date.astype(str)
+        ink = ch.INK[ch.mode()]
+        seq = [[0, ink["surface"]], [1, ch.series(0)]]
+        ok["date"] = ok["ts"].dt.date.astype(str)
         flagged = ok[ok["verdict"].isin(["phishing", "review"])]
         c1, c2 = st.columns([1.6, 1], gap="large")
         with c1:
@@ -1198,18 +1230,158 @@ def page_dashboard():
             ch.style(fig, 300, x_title="URLs", legend=False)
             ch.show(fig, key="sources")
 
+        ui.section("What the hybrid added")
+        h1, h2 = st.columns([1, 1.2], gap="large")
+        with h1:
+            st.markdown("**ML verdict vs final verdict**")
+            ml_order, fin_order = ["phishing", "benign"], ["phishing", "review", "benign"]
+            m = (ok.dropna(subset=["ml_verdict"]).groupby(["ml_verdict", "verdict"]).size()
+                 .unstack(fill_value=0).reindex(index=ml_order, columns=fin_order, fill_value=0))
+            fig = go.Figure(go.Heatmap(
+                z=m.values, x=[ui.VERDICT[v]["label"] for v in fin_order],
+                y=["ML: " + ui.VERDICT[v]["label"] for v in ml_order], colorscale=seq, showscale=False,
+                text=m.values, texttemplate="%{text}", textfont=dict(size=15),
+                hovertemplate="%{y}, final %{x}: %{z} URLs<extra></extra>", xgap=3, ygap=3))
+            ch.style(fig, 230, x_title="Final verdict", legend=False)
+            fig.update_yaxes(autorange="reversed")
+            ch.show(fig, key="hybrid")
+        with h2:
+            raised = changed[changed["ml_verdict"] == "benign"]
+            lowered = changed[changed["ml_verdict"] == "phishing"]
+            st.markdown(f"**{len(raised):,}** URLs the ML model called benign were raised by threat feeds or "
+                        f"external services, and **{len(lowered):,}** ML detections were sent to review because "
+                        "the domain is on a popular-sites list. The diagonal is where the evidence agreed with "
+                        "the ML model.")
+            why = changed["verdict_source"].map(source_text).value_counts()
+            if len(why):
+                ui.key_values([(k, f"{v:,} URLs") for k, v in why.items()])
+            if derived.any():
+                st.caption(f"{int(derived.sum()):,} older scans had no stored ML verdict; it is derived from "
+                           f"their score at the current threshold ({threshold:.2f}).")
+
         c3, c4 = st.columns([1.6, 1], gap="large")
         with c3:
             st.markdown("**Distribution of ML phishing scores**")
             fig = go.Figure(go.Histogram(x=ok["phishing_probability"].dropna(), xbins=dict(start=0, end=1, size=0.05),
                                          marker_color=ch.series(0), hovertemplate="%{x}: %{y} URLs<extra></extra>"))
-            fig.add_vline(x=threshold, line_dash="dash", line_color=ch.INK[ch.mode()]["text"],
-                          annotation_text=f"threshold {threshold:.2f}",
-                          annotation_font_color=ch.INK[ch.mode()]["muted"])
+            fig.add_vline(x=threshold, line_dash="dash", line_color=ink["text"],
+                          annotation_text=f"threshold {threshold:.2f}", annotation_font_color=ink["muted"])
             ch.style(fig, 280, x_title="phishing probability", y_title="URLs", legend=False)
             fig.update_xaxes(range=[0, 1])
             ch.show(fig, key="hist")
         with c4:
+            st.markdown("**Threshold what-if**")
+            probs = ok["phishing_probability"].dropna()
+            t = st.slider("Try a threshold", 0.05, 0.95, float(threshold), 0.05, key="whatif_t",
+                          help="Only changes this chart. The threshold used for scoring is in the sidebar.")
+            now_n, then_n = int((probs >= threshold).sum()), int((probs >= t).sum())
+            ui.kpi_tiles([{"label": f"ML flags at {t:.2f}", "value": f"{then_n:,}",
+                           "note": f"{then_n / len(probs):.0%} of scans" if len(probs) else ""},
+                          {"label": "Change", "value": f"{then_n - now_n:+,}",
+                           "note": f"against {now_n:,} at {threshold:.2f}"}])
+            grid = [x / 100 for x in range(5, 100, 5)]
+            fig = go.Figure(go.Scatter(x=grid, y=[int((probs >= g).sum()) for g in grid], mode="lines",
+                                       line=dict(color=ch.series(0), width=2),
+                                       hovertemplate="threshold %{x:.2f}: %{y} flagged<extra></extra>"))
+            fig.add_vline(x=t, line_dash="dash", line_color=ink["text"])
+            ch.style(fig, 170, x_title="threshold", y_title="flagged", legend=False)
+            ch.show(fig, key="whatif")
+            st.caption("ML score only; feed and external evidence are not re-run here.")
+
+        ui.section("Threat patterns in flagged URLs")
+        p1, p2 = st.columns(2, gap="large")
+        with p1:
+            st.markdown("**Top risk signals**")
+            sig = {}
+            for u in flagged["safe_url"]:
+                try:
+                    for f in {SIGNAL_LABELS.get(r["feature"], r["feature"]) for r in risk_factors(u)}:
+                        sig[f] = sig.get(f, 0) + 1
+                except ValueError:
+                    pass
+            if sig:
+                ss = pd.Series(sig).sort_values().tail(10)
+                fig = go.Figure(go.Bar(x=ss.values, y=ss.index, orientation="h", marker_color=ch.series(1),
+                                       text=ss.values, textposition="outside", cliponaxis=False,
+                                       hovertemplate="%{y}: %{x} flagged URLs<extra></extra>"))
+                ch.style(fig, 300, x_title="flagged URLs", legend=False)
+                ch.show(fig, key="signals")
+            else:
+                st.caption("No rule-based signal fired on the flagged URLs.")
+        with p2:
+            st.markdown("**Riskiest TLDs** (at least 2 scans)")
+            parts = ok["safe_url"].map(_url_parts)
+            ok["tld"] = parts.map(lambda p: ("." + p.suffix) if p is not None and p.suffix and not p.ip_version
+                                  else None)
+            tl = (ok.dropna(subset=["tld"]).assign(flag=lambda d: d["verdict"].isin(["phishing", "review"]))
+                  .groupby("tld").agg(scans=("flag", "size"), flagged=("flag", "sum")))
+            tl = tl[(tl["scans"] >= 2) & (tl["flagged"] > 0)]
+            if len(tl):
+                tl["rate"] = tl["flagged"] / tl["scans"]
+                tl = tl.sort_values(["flagged", "rate"]).tail(10)
+                fig = go.Figure(go.Bar(x=tl["flagged"], y=tl.index, orientation="h", marker_color=ch.series(2),
+                                       text=[f"{f}/{s}" for f, s in zip(tl["flagged"], tl["scans"])],
+                                       customdata=tl["rate"],
+                                       textposition="outside", cliponaxis=False,
+                                       hovertemplate="%{y}: %{text} flagged (%{customdata:.0%})<extra></extra>"))
+                ch.style(fig, 300, x_title="flagged URLs (label: flagged/scanned)", legend=False)
+                ch.show(fig, key="tlds")
+            else:
+                st.caption("Not enough scans per TLD yet.")
+
+        a1, a2 = st.columns([1.2, 1], gap="large")
+        with a1:
+            st.markdown("**Activity by day and hour (UTC)**")
+            days = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
+            hm = (ok.assign(d=ok["ts"].dt.day_of_week, h=ok["ts"].dt.hour).groupby(["d", "h"]).size()
+                  .unstack(fill_value=0).reindex(index=range(7), columns=range(24), fill_value=0))
+            fig = go.Figure(go.Heatmap(z=hm.values, x=[f"{h:02d}" for h in range(24)], y=days, colorscale=seq,
+                                       showscale=False, xgap=2, ygap=2,
+                                       hovertemplate="%{y} %{x}:00: %{z} scans<extra></extra>"))
+            ch.style(fig, 250, x_title="hour (UTC)", legend=False)
+            fig.update_yaxes(autorange="reversed")
+            ch.show(fig, key="activity")
+        with a2:
+            st.markdown("**External reputation services**")
+            ext_rows = []
+            for raw_ext in ok["external"].dropna():
+                try:
+                    ext_rows += json.loads(raw_ext)
+                except ValueError:
+                    pass
+            if ext_rows:
+                ed = pd.DataFrame(ext_rows)
+                tab = (ed.groupby(["provider", "status"]).size().unstack(fill_value=0)
+                       .reindex(columns=["malicious", "suspicious", "clean", "unknown", "error", "skipped"],
+                                fill_value=0))
+                tab.insert(0, "lookups", tab.sum(axis=1))
+                tab.columns = ["Lookups", "Malicious", "Suspicious", "Clean", "Not seen", "Error", "Skipped"]
+                tab = tab.loc[:, (tab != 0).any() | tab.columns.isin(["Lookups", "Malicious"])]
+                st.dataframe(tab.reset_index().rename(columns={"provider": "Service"}), hide_index=True)
+                st.caption("Single-URL inspections only. Cached answers count as lookups.")
+            else:
+                st.caption("No external lookups in this time range. Switch a service on under Threat "
+                           "Intelligence, API integrations.")
+
+        ui.section("Review queue")
+        st.caption(f"URLs whose ML score is within 10 points of the threshold ({threshold:.2f}), closest first. "
+                   "These are the calls most likely to be wrong, so an analyst should look at them first.")
+        if len(near):
+            q = (near.assign(gap=(near["phishing_probability"] - threshold).abs()).sort_values("gap")
+                 .drop_duplicates("safe_url").head(15))
+            st.dataframe(pd.DataFrame({
+                "Time (UTC)": q["ts_utc"], URL_COL: q["safe_url"].map(show_url),
+                "Verdict": q["verdict"].map(lambda v: ui.VERDICT[v]["label"]),
+                "Decided by": q["verdict_source"].map(source_text),
+                "ML probability": q["phishing_probability"]}), hide_index=True, column_config={
+                    "ML probability": st.column_config.ProgressColumn(min_value=0.0, max_value=1.0,
+                                                                      format="percent"),
+                    URL_COL: st.column_config.TextColumn(width="large")})
+        else:
+            st.caption("Nothing close to the threshold.")
+
+        d1, d2 = st.columns([1.6, 1], gap="large")
+        with d2:
             st.markdown("**Most-flagged domains**")
             top = (flagged.groupby("root_domain")
                    .agg(detections=("verdict", "size"), max_score=("phishing_probability", "max"))
@@ -1230,17 +1402,17 @@ def page_dashboard():
                 st.markdown("**Impersonated brands**")
                 st.dataframe(pd.DataFrame(sorted(brands.items(), key=lambda x: -x[1])[:8],
                                           columns=["Brand", "URLs"]), hide_index=True)
-
-        ui.section("Latest detections")
-        latest = flagged.tail(10).iloc[::-1]
-        st.dataframe(pd.DataFrame({
-            "Time (UTC)": latest["ts_utc"], URL_COL: latest["safe_url"].map(show_url),
-            "Verdict": latest["verdict"].map(lambda v: ui.VERDICT[v]["label"]),
-            "Decided by": latest["verdict_source"].map(source_text),
-            "ML probability": latest["phishing_probability"]}), hide_index=True, column_config={
-                "ML probability": st.column_config.ProgressColumn(min_value=0.0, max_value=1.0, format="percent"),
-                URL_COL: st.column_config.TextColumn(width="large")})
-        st.page_link(PAGES["history"], label="Open full scan history", icon=":material/history:")
+        with d1:
+            st.markdown("**Latest detections**")
+            latest = flagged.tail(10).iloc[::-1]
+            st.dataframe(pd.DataFrame({
+                "Time (UTC)": latest["ts_utc"], URL_COL: latest["safe_url"].map(show_url),
+                "Verdict": latest["verdict"].map(lambda v: ui.VERDICT[v]["label"]),
+                "Decided by": latest["verdict_source"].map(source_text),
+                "ML probability": latest["phishing_probability"]}), hide_index=True, column_config={
+                    "ML probability": st.column_config.ProgressColumn(min_value=0.0, max_value=1.0, format="percent"),
+                    URL_COL: st.column_config.TextColumn(width="large")})
+            st.page_link(PAGES["history"], label="Open full scan history", icon=":material/history:")
 
     m1, m2 = st.columns(2, gap="large")
     with m1:
