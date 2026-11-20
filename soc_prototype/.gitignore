@@ -8,3 +8,5 @@ cache/*
 audit_logs.db
 intel/
 config/feeds.json
+# API keys for the external reputation services: never commit
+config/external_intel.json

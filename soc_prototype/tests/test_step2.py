@@ -92,6 +92,8 @@ def test_streamlit_app_runs(trained, tmp_path, monkeypatch):
     monkeypatch.setenv("SOCGUARD_DB", str(tmp_path / "audit.db"))
     monkeypatch.setenv("SOCGUARD_INTEL_DB", str(tmp_path / "intel.db"))
     monkeypatch.setenv("SOCGUARD_FEEDS_CONFIG", str(tmp_path / "feeds.json"))
+    monkeypatch.setenv("SOCGUARD_EXT_CONFIG", str(tmp_path / "external_intel.json"))
+    monkeypatch.setenv("SOCGUARD_EXT_CACHE", str(tmp_path / "external_cache.json"))
     app_path = os.path.join(os.path.dirname(te.__file__), "app.py")
     for page in ("dashboard", "batch", "history", "evaluation", "feeds"):
         monkeypatch.setenv("SOCGUARD_DEFAULT_PAGE", page)
@@ -156,3 +158,36 @@ def test_breakdown_exact_on_committed_xgboost_model():
     assert bd["exact"]
     total = bd["base_value"] + sum(r["contribution"] for r in bd["contributions"])
     assert abs(1 / (1 + math.exp(-total)) - bd["probability"]) < 1e-4
+
+
+def test_app_uses_external_service(trained, tmp_path, monkeypatch):
+    """A configured service is called for a single inspection and can raise the verdict."""
+    from streamlit.testing.v1 import AppTest
+
+    from socguard import external_intel as ei
+
+    calls = []
+
+    def fake_http(method, url, **kw):
+        calls.append(url)
+        return 200, {"data": {"attributes": {"last_analysis_stats": {"malicious": 9, "harmless": 60}}}}
+
+    monkeypatch.setattr(ei, "_http", fake_http)
+    for k, v in {"SOCGUARD_OUTPUTS": trained, "SOCGUARD_DB": tmp_path / "a.db", "SOCGUARD_INTEL_DB": tmp_path / "i.db",
+                 "SOCGUARD_FEEDS_CONFIG": tmp_path / "f.json", "SOCGUARD_EXT_CONFIG": tmp_path / "e.json",
+                 "SOCGUARD_EXT_CACHE": tmp_path / "c.json", "SOCGUARD_DEFAULT_PAGE": "test-url"}.items():
+        monkeypatch.setenv(k, str(v))
+    store = ei.ExternalIntel(tmp_path / "e.json", tmp_path / "c.json")
+    vt = next(p for p in store.providers() if p.name == "VirusTotal")
+    vt.enabled, vt.api_key = True, "test-key"
+    store.save_one(vt)
+    at = AppTest.from_file(os.path.join(os.path.dirname(te.__file__), "app.py"), default_timeout=60)
+    at.session_state["scoring_mode"] = "Hybrid"
+    at.run()
+    at.text_input(key="url_input").set_value("https://www.wikipedia.org/wiki/Phishing")
+    next(b for b in at.button if "Analyze" in b.label).click().run()
+    assert not at.exception
+    res = at.session_state["inspect_entry"]["res"]
+    assert calls and calls[0].endswith("/domains/wikipedia.org")      # root domain only
+    assert res["verdict"] == "phishing" and res["verdict_source"] == "external"
+    assert res["external"][0]["provider"] == "VirusTotal"

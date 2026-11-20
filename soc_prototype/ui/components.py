@@ -24,7 +24,13 @@ VERDICT = {
     "benign":   {"label": "Benign", "long": "Safe / benign", "tone": "benign", "icon": "check"},
     "error":    {"label": "Invalid", "long": "Invalid input", "tone": "error", "icon": "minus"},
 }
-SOURCE = {"ml": "ML model", "feed": "Threat feed", "ml+feed": "ML + popular-site list"}
+SOURCE = {"ml": "ML model", "feed": "Threat feed", "ml+feed": "ML + popular-site list",
+          "external": "External reputation service", "ml+external": "ML + external reputation service"}
+# Status of one external reputation check -> (badge text, tone, icon)
+EXTERNAL_STATUS = {"malicious": ("Malicious", "phishing", "x-octagon"),
+                   "suspicious": ("Suspicious", "review", "alert"),
+                   "clean": ("Clean", "benign", "check"), "unknown": ("Not seen", "stale", "minus"),
+                   "skipped": ("Skipped", "stale", "minus"), "error": ("Error", "stale", "alert")}
 
 # Icons are plain Unicode glyphs inside a styled span: Streamlit's HTML sanitiser
 # removes inline SVG, and glyphs need no external assets. They are decorative
@@ -115,7 +121,8 @@ def score_cards(cards: list[dict]) -> None:
         out.append(f'<article class="sg-card" data-tone="{esc(c["tone"])}">'
                    f'<p class="sg-card-label"><span class="sg-step">{esc(c["step"])}</span>{esc(c["label"])}</p>'
                    f'<div class="sg-card-value">{c["value_html"]}</div>{c["body_html"]}</article>')
-    render(f'<div class="sg-grid-3">{"".join(out)}</div>')
+    grid = "sg-grid-4" if len(cards) == 4 else "sg-grid-3"
+    render(f'<div class="{grid}">{"".join(out)}</div>')
 
 
 def signal_tiles(signals: list[dict]) -> None:

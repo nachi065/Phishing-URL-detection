@@ -89,6 +89,21 @@ DEFAULT_FEEDS = [
     FeedConfig("Cisco Umbrella Top 1M", "https://s3-us-west-1.amazonaws.com/umbrella-static/"
                "top-1m.csv.zip", "popular", "rank_csv", False, 168, 100000,
                "Ranked by DNS traffic, so it includes CDN/IoT names. Verified reachable 2026-11-20."),
+    # Further free lists (no account, no key). Off until switched on; switching one
+    # on in the app downloads it straight away.
+    FeedConfig("Phishing.Database domains ACTIVE", "https://raw.githubusercontent.com/Phishing-Database/"
+               "Phishing.Database/master/phishing-domains-ACTIVE.txt", "phishing", "lines",
+               False, 24, None, "Same project as the links list, one phishing domain per line. A listed "
+               "domain counts as a host match. Verified reachable 2026-11-20."),
+    FeedConfig("URLhaus online URLs", "https://urlhaus.abuse.ch/downloads/text_online/", "phishing", "lines",
+               False, 6, None, "abuse.ch list of malware-distribution URLs that are online now (malware, "
+               "not phishing). Blocked from the build environment, not verified."),
+    FeedConfig("Phishing Army blocklist", "https://phishing.army/download/phishing_army_blocklist.txt",
+               "phishing", "lines", False, 24, None, "Phishing domains collected from several public "
+               "sources. Blocked from the build environment, not verified."),
+    FeedConfig("PhishTank verified online", "http://data.phishtank.com/data/online-valid.csv", "phishing",
+               "csv", False, 24, None, "Verified phishing URLs. Downloads without an application key are "
+               "rate-limited by PhishTank. Blocked from the build environment, not verified.", "url"),
 ]
 
 SCHEMA = """
@@ -199,7 +214,11 @@ class ThreatIntel:
     def feeds(self) -> list[FeedConfig]:
         if self.config_path.exists():
             raw = json.loads(self.config_path.read_text(encoding="utf-8"))
-            return [FeedConfig(**f) for f in raw]
+            feeds = [FeedConfig(**f) for f in raw]
+            # Lists added to the defaults in a later version appear (switched off).
+            have = {f.name for f in feeds}
+            return feeds + [FeedConfig(**{**asdict(d), "enabled": False}) for d in DEFAULT_FEEDS
+                            if d.name not in have]
         return [FeedConfig(**asdict(f)) for f in DEFAULT_FEEDS]
 
     def save_feeds(self, feeds: list[FeedConfig]) -> None:

@@ -4,13 +4,15 @@ Run:  streamlit run app.py
 
 Pages
   Operations     Dashboard, Test a URL, Batch Scanner, Scan History
-  Model & intel  Model Evaluation, Threat Feeds
+  Model & intel  Model Evaluation, Threat Intelligence (free feeds and API integrations)
 
 Safety: the app never fetches, renders or follows a submitted URL. It analyses
 the text of the URL only. URLs are shown as plain, non-clickable text or, if the
 analyst chooses, defanged (hxxp, [.]); never as clickable links. Shared exports
 (IOC JSON, Markdown report) are always defanged. The optional host lookups (off by default) send only the root
-domain to RDAP/DNS, never the full URL.
+domain to RDAP/DNS, never the full URL. The optional external reputation services
+(off until switched on and configured) receive the root domain by default, and
+only for single-URL inspections.
 
 UI code lives in ui/: tokens.css (design tokens), components.py (escaped HTML
 components) and charts.py (chart styling). Model, feature, feed and audit logic
@@ -28,9 +30,12 @@ import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
 
+from dataclasses import asdict
+
 from socguard.audit import all_scans, build_ioc_report, ioc_json, log_scans, new_batch_id, now_utc
 from socguard.features import (FEATURE_SPECS, HostLookup, brand_impersonation_hits, extract_features, parse_url,
                                risk_factors)
+from socguard.external_intel import SETUP, ExternalIntel, summarise
 from socguard.model_io import load_bundle
 from socguard.sanitizer import UnsafeInputError, defang, pivot_links, refang, sanitize_url
 from socguard.threat_intel import FeedConfig, ThreatIntel, combine, live_test
@@ -46,6 +51,8 @@ CHARTS = OUTPUTS / "charts"
 DB_PATH = Path(os.environ.get("SOCGUARD_DB", ROOT / "audit_logs.db"))
 INTEL_DB = Path(os.environ.get("SOCGUARD_INTEL_DB", ROOT / "intel" / "intel.db"))
 FEEDS_CONFIG = Path(os.environ.get("SOCGUARD_FEEDS_CONFIG", ROOT / "config" / "feeds.json"))
+EXT_CONFIG = Path(os.environ.get("SOCGUARD_EXT_CONFIG", ROOT / "config" / "external_intel.json"))
+EXT_CACHE = Path(os.environ.get("SOCGUARD_EXT_CACHE", ROOT / "cache" / "external_intel.json"))
 MAX_BATCH_ROWS = 5000
 FEATURE_DESC = {f.name: f.description for f in FEATURE_SPECS}
 
@@ -69,8 +76,30 @@ def get_bundle():
 
 
 @st.cache_resource
-def get_intel():
-    return ThreatIntel(db_path=INTEL_DB, config_path=FEEDS_CONFIG)
+def get_intel(db_path: str, config_path: str):
+    return ThreatIntel(db_path=db_path, config_path=config_path)
+
+
+@st.cache_resource
+def get_external(config_path: str, cache_path: str):
+    return ExternalIntel(config_path, cache_path)
+
+
+def fuse_external(res: dict, results: list) -> None:
+    """Add external reputation results to a scored row. External evidence can
+    raise a verdict (malicious -> phishing, suspicious -> review) but never lowers it."""
+    res["external"] = [asdict(r) for r in results]
+    sm = summarise(results)
+    res["external_summary"] = sm
+    if sm["hit"] and res["verdict"] != "phishing":
+        res.update(verdict="phishing", verdict_source="external",
+                   intel_reason=f"Reported as malicious by {', '.join(sm['hits'])}. "
+                                + (res.get("intel_reason") or ""))
+    elif sm["suspicious"] and res["verdict"] == "benign":
+        names = ", ".join(r.provider for r in results if r.status == "suspicious")
+        res.update(verdict="review", verdict_source="ml+external",
+                   intel_reason=f"ML score is low but {names} reports it as suspicious. "
+                                + (res.get("intel_reason") or ""))
 
 
 @st.cache_resource
@@ -198,6 +227,7 @@ def analysis_report_md(res: dict, bd: dict, threshold: float, rules: list[dict])
               f"* ML: probability {res['phishing_probability']:.4f} "
               f"{'>=' if ml == 'phishing' else '<'} threshold {threshold:.2f} -> **{ml}**",
               f"* Threat intel: {res.get('intel_reason') or 'no match (or feeds off)'}",
+              *[f"* External, {r['provider']}: {r['status']} ({r['summary']})" for r in res.get("external") or []],
               f"* Final verdict: **{res['verdict'].upper()}** (decided by: {res.get('verdict_source', 'ml')})",
               "", "## 6. Rule-based indicators", ""]
     lines += [f"* [{r['severity'].upper()}] {r['message']}" for r in rules] or ["* none"]
@@ -258,7 +288,8 @@ except FileNotFoundError:
     st.stop()
 
 sch = bundle.schema
-intel_store = get_intel()
+intel_store = get_intel(str(INTEL_DB), str(FEEDS_CONFIG))
+ext_store = get_external(str(EXT_CONFIG), str(EXT_CACHE))
 loaded_feeds = [f for f in intel_store.status() if f["enabled"] and f["entries"]]
 
 st.logo(str(ROOT / "ui" / "logo.svg"), size="large", icon_image=str(ROOT / "ui" / "logo_icon.svg"))
@@ -286,6 +317,9 @@ with st.sidebar:
         st.warning("The owner of a malicious domain may see that its name was looked up through DNS. "
                    "Keep this off for sensitive investigations.", icon=":material/visibility:")
     st.caption(f"Feeds loaded: {len(loaded_feeds)} ({sum(f['entries'] for f in loaded_feeds):,} entries)")
+    _ready = [p.name for p in ext_store.ready()]
+    st.caption(f"External services ready: {len(_ready)}" + (f" ({', '.join(_ready)}). Used for single-URL "
+               "checks in Hybrid mode." if _ready else ". Set them up on the Threat Intelligence page."))
     st.markdown("**Deployed model**")
     tm = sch.get("test_metrics", {})
     ui.key_values([("Model", sch["model_name"]),
@@ -317,9 +351,15 @@ def _use_preset() -> None:
 
 def _run_inspection(raw: str) -> None:
     res = analyse([raw], bundle, threshold, intel)[0]
-    entry = {"res": res, "raw": raw, "threshold": threshold, "intel_on": intel is not None}
+    entry = {"res": res, "raw": raw, "threshold": threshold, "intel_on": intel is not None,
+             "external_on": intel is not None and bool(ext_store.ready())}
     if res["verdict"] != "error":
         u = refang(raw.strip())
+        if entry["external_on"]:
+            host = parse_url(u)
+            with st.spinner("Checking external reputation services (root domain only)..."):
+                fuse_external(res, ext_store.check(res["safe_url"], res["root_domain"],
+                                                   ip=host.host if host.ip_version else None))
         entry["bd"] = bundle.breakdown(u)
         entry["rules"] = risk_factors(u)
         entry["features"] = extract_features(u, "full")
@@ -381,6 +421,37 @@ def render_result(entry: dict) -> None:
     else:
         feed_value, feed_tone = ui.badge("No match", "benign", "check"), "accent"
         feed_body = f"<p class='sg-card-note'>Checked {len(loaded_feeds)} enabled feed(s) offline.</p>"
+    ext = res.get("external") or []
+    if not intel_on:
+        ext_value, ext_tone = ui.badge("Not used", "stale", "minus"), "stale"
+        ext_body = "<p class='sg-card-note'>Scoring mode is ML only.</p>"
+    elif not entry.get("external_on"):
+        ext_value, ext_tone = ui.badge("Not set up", "stale", "minus"), "stale"
+        ext_body = ("<p class='sg-card-note'>No external service is switched on and configured. Add one on the "
+                    "Threat Intelligence page (API integrations).</p>")
+    else:
+        sm = res.get("external_summary") or summarise([])
+        if sm["malicious"]:
+            ext_value, ext_tone = ui.badge(f"{sm['malicious']} of {sm['checked']} malicious", "phishing",
+                                           "x-octagon"), "phishing"
+        elif sm["suspicious"]:
+            ext_value, ext_tone = ui.badge(f"{sm['suspicious']} of {sm['checked']} suspicious", "review",
+                                           "alert"), "review"
+        elif sm["checked"] and sm["error"] == sm["checked"]:
+            ext_value, ext_tone = ui.badge("No answer", "stale", "alert"), "stale"
+        else:
+            ext_value, ext_tone = ui.badge(f"{sm['clean'] + sm['unknown']} of {sm['checked']} clean or unseen",
+                                           "benign", "check"), "accent"
+        lis = []
+        for r in ext:
+            lab, tone, ic = ui.EXTERNAL_STATUS.get(r["status"], ("?", "stale", "minus"))
+            sent = {"domain": "sent: domain", "ip": "sent: IP", "url": "sent: stripped URL"}.get(r["sent"],
+                                                                                                "nothing sent")
+            lis.append(f"<li data-tone='{tone}'><span style='color:var(--sg-tone)'>{ui.icon(ic, 14)}</span>"
+                       f"<span><strong>{ui.esc(r['provider'])}</strong> {ui.esc(lab)}. {ui.esc(r['summary'])} "
+                       f"<span class='sg-card-note'>({ui.esc(sent)}{', cached' if r.get('cached') else ''})"
+                       f"</span></span></li>")
+        ext_body = "<ul class='sg-list' style='margin-top:8px'>" + "".join(lis) + "</ul>"
     v = ui.VERDICT[res["verdict"]]
     ui.score_cards([
         {"step": "1", "label": "ML model score (P_ML)", "tone": "phishing" if ml_v == "phishing" else "benign",
@@ -390,11 +461,14 @@ def render_result(entry: dict) -> None:
            f"<strong>{ui.esc(ui.VERDICT[ml_v]['label'])}</strong>.</p>"},
         {"step": "2", "label": "Threat-feed intelligence", "tone": feed_tone, "value_html": feed_value,
          "body_html": feed_body},
-        {"step": "3", "label": "Final decision (hybrid policy)", "tone": v["tone"],
+        {"step": "3", "label": "External reputation (online)", "tone": ext_tone, "value_html": ext_value,
+         "body_html": ext_body},
+        {"step": "4", "label": "Final decision (hybrid policy)", "tone": v["tone"],
          "value_html": ui.verdict_badge(res["verdict"]),
-         "body_html": f"<p class='sg-card-note'>{ui.esc(res.get('intel_reason') or 'No feed evidence, so the ML verdict stands.')}"
-                      f" The policy is rule-based (feed evidence first, then the ML score); it does not "
-                      f"average the two into one number.</p>"},
+         "body_html": f"<p class='sg-card-note'>{ui.esc(res.get('intel_reason') or 'No feed or external evidence, so the ML verdict stands.')}"
+                      f" The policy is rule-based (feed and external evidence first, then the ML score); it "
+                      f"does not average them into one number, and evidence can raise a verdict but never "
+                      f"lower it.</p>"},
     ])
 
     c1, c2 = st.columns([1.35, 1], gap="large")
@@ -851,46 +925,156 @@ def feed_state(f: dict, refresh_hours: int) -> tuple[str, str, str]:
     return "Healthy", "benign", "check"
 
 
+FEED_COVERS = {"popular": "Popular-sites list (lowers false alarms)", "phishing": "Known phishing / malicious list"}
+
+
+def _fetch_on_enable(feed_name: str, key: str) -> None:
+    """Toggle callback: save the switch; a feed switched on is downloaded straight away."""
+    feeds = intel_store.feeds()
+    for f in feeds:
+        if f.name == feed_name:
+            f.enabled = bool(st.session_state[key])
+    intel_store.save_feeds(feeds)
+    if st.session_state[key]:
+        st.session_state["_fetch_feed"] = feed_name
+
+
+def _set_provider(name: str, key: str) -> None:
+    p = next(x for x in ext_store.providers() if x.name == name)
+    p.enabled = bool(st.session_state[key])
+    ext_store.save_one(p)
+
+
+def provider_state(p) -> tuple[str, str, str]:
+    if not p.enabled:
+        return "Off", "stale", "minus"
+    if not ext_store.is_ready(p):
+        return "Needs " + SETUP[p.name]["key_label"].split(" (")[0], "review", "alert"
+    return "Ready", "benign", "check"
+
+
 def page_feeds():
-    ui.page_header("Threat Feeds", "Feeds are downloaded as list files and stored locally (intel/intel.db). The "
-                   "URLs inside them are never opened. Scoring mode and threshold are in the sidebar. Check each "
+    ui.page_header("Threat Intelligence", "Two kinds of sources sit next to the ML score. Free feeds are list "
+                   "files downloaded to this computer and matched offline. API integrations ask an online "
+                   "service about the root domain, and need your own key. No URL is ever opened. Check each "
                    "provider's terms of use.", "Threat intelligence")
+    if st.session_state.get("_fetch_feed"):
+        name = st.session_state.pop("_fetch_feed")
+        with st.spinner(f"Downloading the latest {name} list (large lists can take a minute)..."):
+            r = intel_store.refresh(name)
+        (st.success if r["ok"] else st.error)(
+            f"{name}: {r['entries']:,} entries" + (f" | {r['error']}" if r["error"] else ""),
+            icon=":material/download_done:" if r["ok"] else ":material/error:")
     status = intel_store.status()
     cfg = {f.name: f for f in intel_store.feeds()}
     states = [feed_state(f, cfg[f["feed"]].refresh_hours) for f in status]
+    providers = ext_store.providers()
     ui.kpi_tiles([
-        {"label": "Feeds switched on", "value": f"{sum(f['enabled'] for f in status)} of {len(status)}"},
+        {"label": "Free feeds on", "value": f"{sum(f['enabled'] for f in status)} of {len(status)}"},
         {"label": "Indicators loaded", "value": f"{sum(f['entries'] for f in status if f['enabled']):,}"},
-        {"label": "Healthy", "value": str(sum(s[0] == "Healthy" for s in states)), "tone": "benign"},
-        {"label": "Need attention", "value": str(sum(s[1] in ("review", "phishing") for s in states)),
+        {"label": "API services ready", "value": f"{len(ext_store.ready())} of {len(providers)}",
+         "tone": "accent"},
+        {"label": "Need attention", "value": str(sum(s[1] in ("review", "phishing") for s in states)
+                                                 + sum(provider_state(p)[1] == "review" for p in providers)),
          "tone": "review"},
         {"label": "Scoring mode", "value": mode, "tone": "accent"}])
 
-    def _set_enabled(feed_name: str, key: str) -> None:
-        feeds = intel_store.feeds()
-        for f in feeds:
-            if f.name == feed_name:
-                f.enabled = bool(st.session_state[key])
-        intel_store.save_feeds(feeds)
+    ui.section("Checker catalogue")
+    st.caption("Every source the app can use. Free feeds need no account. API integrations need a key from the "
+               "provider; the key is stored only on this computer.")
+    cat = [{"Source": f["feed"], "Access": "Free, no key", "Covers": FEED_COVERS[f["kind"]],
+            "How it is used": "Offline list match", "Status": st_[0]}
+           for f, st_ in zip(status, states)]
+    cat += [{"Source": p.name, "Access": "API key" if SETUP[p.name]["key_required"] else "API, key optional",
+             "Covers": SETUP[p.name]["covers"],
+             "How it is used": "Online lookup: " + ("stripped URL" if p.send == "url" else
+                                                     ("IP only" if p.name == "AbuseIPDB" else "root domain")),
+             "Status": provider_state(p)[0]} for p in providers]
+    st.dataframe(pd.DataFrame(cat), hide_index=True, width="stretch", height=38 + 35 * len(cat),
+                 column_config={"Source": st.column_config.TextColumn(width="medium"),
+                                "Access": st.column_config.TextColumn(width="small"),
+                                "Covers": st.column_config.TextColumn(width="medium"),
+                                "How it is used": st.column_config.TextColumn(width="medium"),
+                                "Status": st.column_config.TextColumn(width="small")})
 
-    ui.section("Sources")
-    st.caption("Switch a feed on or off. The change is saved immediately. A switched-off feed keeps its "
+    ui.section("Free feeds (no key needed)")
+    st.caption("Switching a feed on downloads its latest list straight away. A switched-off feed keeps its "
                "downloaded copy but is not used for matching or updates.")
     for i, (row, (label, tone, ic)) in enumerate(zip(status, states)):
         with st.container(border=True):
             c = st.columns([0.7, 3, 2, 1.4, 2], vertical_alignment="center")
             key = f"feed_on_{i}_{row['feed']}_{int(bool(row['enabled']))}"
             c[0].toggle(f"Use {row['feed']}", value=bool(row["enabled"]), key=key, label_visibility="collapsed",
-                        on_change=_set_enabled, args=(row["feed"], key))
+                        on_change=_fetch_on_enable, args=(row["feed"], key))
             c[1].html(f"<div><strong>{ui.esc(row['feed'])}</strong><br>"
-                      f"<span class='sg-card-note'>{ui.esc('Phishing list' if row['kind'] == 'phishing' else 'Popular-sites list')}"
-                      f"</span></div>")
+                      f"<span class='sg-card-note'>{ui.esc(FEED_COVERS[row['kind']])}</span></div>")
             c[2].html(ui.badge(label, tone, ic))
             c[3].html(f"<div class='sg-mono'>{row['entries']:,}<br><span class='sg-card-note'>entries</span></div>")
             c[4].html(f"<div class='sg-mono' style='font-size:0.85rem'>{ui.esc(row['last_update_utc'] or 'never')}"
                       f"<br><span class='sg-card-note'>last update (UTC)</span></div>")
+            if cfg[row["feed"]].notes:
+                st.caption(cfg[row["feed"]].notes)
             if row["ok"] is False and row["error"]:
                 st.caption("Last error: " + row["error"][:200])
+
+    ui.section("API integrations (key needed)")
+    st.caption("Switch a service on to see what it needs. Checks run only for single-URL inspections in Hybrid "
+               "mode, never for batch scans, and answers are cached for 24 hours. Keys are saved in plain text "
+               f"in config/{EXT_CONFIG.name} on this computer, which git ignores. A key can also come from the "
+               "environment variable shown, which keeps it out of the file.")
+    for i, p in enumerate(providers):
+        info = SETUP[p.name]
+        label, tone, ic = provider_state(p)
+        with st.container(border=True):
+            c = st.columns([0.7, 5, 2], vertical_alignment="center")
+            key = f"prov_on_{i}_{int(p.enabled)}"
+            c[0].toggle(f"Use {p.name}", value=p.enabled, key=key, label_visibility="collapsed",
+                        on_change=_set_provider, args=(p.name, key))
+            c[1].html(f"<div><strong>{ui.esc(p.name)}</strong><br>"
+                      f"<span class='sg-card-note'>{ui.esc(info['covers'])}</span></div>")
+            c[2].html(ui.badge(label, tone, ic))
+            if not p.enabled:
+                continue
+            st.markdown(f"**What you need:** {info['key_label']}. {info['where']}")
+            st.caption(f"Limits: {info['limits']}  Sign-up page: {info['signup']}")
+            with st.form(f"prov_form_{i}", border=False):
+                f1, f2 = st.columns([2, 1])
+                env_key = os.environ.get(info["env"], "")
+                new_key = f1.text_input(
+                    info["key_label"], type="password", key=f"prov_key_{i}",
+                    placeholder="saved (leave empty to keep)" if p.api_key else
+                    ("taken from " + info["env"] if env_key else "paste your key"),
+                    help=f"Or set the environment variable {info['env']} before starting the app.")
+                if info["url_option"]:
+                    send = f2.radio("Send to the service", ["Root domain only", "Privacy-stripped URL"],
+                                    index=1 if p.send == "url" else 0, key=f"prov_send_{i}",
+                                    help="Root domain only is the private default. The URL gives more exact "
+                                         "answers but tells the service which page you are looking at.")
+                else:
+                    send = "Privacy-stripped URL" if p.send == "url" else "Root domain only"
+                    f2.caption("Sends: " + ("the privacy-stripped URL (the service needs it)" if p.send == "url"
+                                            else "the IP address, only when the host is an IP"))
+                b1, b2, b3 = st.columns(3)
+                save = b1.form_submit_button("Save and test", type="primary", icon=":material/network_check:")
+                clear = b2.form_submit_button("Remove saved key", icon=":material/key_off:",
+                                              disabled=not p.api_key)
+            if save or clear:
+                p.api_key = "" if clear else (new_key.strip() or p.api_key)
+                if info["url_option"]:
+                    p.send = "url" if send == "Privacy-stripped URL" else "domain"
+                ext_store.save_one(p)
+                if clear:
+                    st.info("Saved key removed.")
+                elif not ext_store.is_ready(p):
+                    st.warning(f"Saved, but {p.name} needs its {info['key_label']} before it can be used.")
+                else:
+                    with st.spinner(f"Testing {p.name} with a harmless example lookup..."):
+                        r = ext_store.test(p.name)
+                    if r.status in ("error", "skipped"):
+                        st.error(f"{p.name} test failed: {r.summary}", icon=":material/error:")
+                    else:
+                        st.success(f"{p.name} answered: {r.summary} The service is ready.",
+                                   icon=":material/check_circle:")
 
     ui.section("Update feeds")
     names = [f.name for f in intel_store.feeds()]
@@ -1069,7 +1253,7 @@ _SPECS = [  # (key, function, title, material icon)
     ("batch", page_batch, "Batch Scanner", "upload_file"),
     ("history", page_history, "Scan History", "history"),
     ("evaluation", page_evaluation, "Model Evaluation", "monitoring"),
-    ("feeds", page_feeds, "Threat Feeds", "rss_feed"),
+    ("feeds", page_feeds, "Threat Intelligence", "rss_feed"),
 ]
 PAGES = {k: st.Page(fn, title=t, icon=f":material/{ic}:", url_path=k, default=(k == _default))
          for k, fn, t, ic in _SPECS}

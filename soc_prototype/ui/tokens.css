@@ -63,6 +63,7 @@ h1, h2, h3 { letter-spacing: -0.01em; }
 .sg-kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: var(--sg-space-3);
   margin: 0 0 var(--sg-space-4); }
 .sg-grid-3 { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: var(--sg-space-3); }
+.sg-grid-4 { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: var(--sg-space-3); }
 
 [data-tone="benign"]   { --sg-tone: var(--sg-status-benign); }
 [data-tone="review"]   { --sg-tone: var(--sg-status-review); }

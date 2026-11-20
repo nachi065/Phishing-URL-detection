@@ -9,8 +9,8 @@ This folder is the current build of the project: a self-contained codebase with 
 * a leak-free data pipeline and 31 lexical URL features;
 * the five-model benchmark with hypothesis tests and 300-DPI report charts;
 * threat-intel feeds;
-* a multipage Streamlit app: Dashboard, Test a URL, Batch Scanner, Scan History, Model Evaluation and Threat Feeds, with light and dark themes;
-* 45 offline tests.
+* a multipage Streamlit app: Dashboard, Test a URL, Batch Scanner, Scan History, Model Evaluation and Threat Intelligence, with light and dark themes;
+* 56 offline tests.
 
 The app works on the text of a URL only. It never opens, fetches or renders a submitted URL.
 
@@ -30,7 +30,7 @@ py -m venv .venv
 .venv\Scripts\python -m streamlit run app.py
 ```
 
-`.venv\Scripts\python -m pytest -q` runs the 45 offline tests (about a minute). In PowerShell, the same commands work.
+`.venv\Scripts\python -m pytest -q` runs the 56 offline tests (about a minute). In PowerShell, the same commands work.
 
 **macOS / Linux:** run `./run.sh`, or:
 
@@ -58,7 +58,7 @@ cd soc_prototype
 
 ## Demo walkthrough (about 5 minutes)
 
-1. **Threat Feeds:** click *Update all that are due* once, so the feeds have entries. Each feed card shows its status, number of entries and last update.
+1. **Threat Intelligence:** click *Update all that are due* once, so the feeds have entries. Each feed card shows its status, number of entries and last update.
 2. **Test a URL:** click the sample *Brand lookalike* and then *Analyze URL*. Show:
    * the verdict banner;
    * the three separate cards: ML score, threat-feed evidence and final decision;
@@ -76,7 +76,7 @@ Sidebar settings: *Scoring* (Hybrid uses the feeds and the ML model; ML only ign
 
 | Symptom | Fix |
 |---|---|
-| Feeds show 0 entries | Open *Threat Feeds* and click *Download now* or *Update all that are due*. If your network blocks a feed, download its file in a browser and use *Load a downloaded file*. |
+| Feeds show 0 entries | Open *Threat Intelligence* and click *Download now* or *Update all that are due*. If your network blocks a feed, download its file in a browser and use *Load a downloaded file*. |
 | "No trained model found" | The `outputs/models` folder is missing. Pull the repository again, or run `python train_eval.py --sample`. |
 | Changes do not appear after an update | Stop the app with Ctrl+C and start it again. |
 | Fonts look different offline | The app loads Inter and JetBrains Mono from Google Fonts. Without internet, it uses the system fonts, which is expected. |
@@ -87,7 +87,7 @@ Sidebar settings: *Scoring* (Hybrid uses the feeds and the ML model; ML only ign
 
 ```
 soc_prototype/
-├── app.py                      # Streamlit app: Dashboard, Test a URL, Batch Scanner, Scan History, Model Evaluation, Threat Feeds
+├── app.py                      # Streamlit app: Dashboard, Test a URL, Batch Scanner, Scan History, Model Evaluation, Threat Intelligence
 ├── run.bat / run.sh            # one-click start (creates .venv on the first run)
 ├── ui/                         # design tokens (tokens.css), escaped HTML components, chart styling, logo
 ├── .streamlit/config.toml      # light/dark theme, fonts, telemetry off
@@ -125,7 +125,7 @@ soc_prototype/
 With the virtual environment active (`.venv\Scripts\activate` in Command Prompt, `.venv\Scripts\Activate.ps1` in PowerShell, `source .venv/bin/activate` on macOS/Linux):
 
 ```bat
-python -m pytest                                  # 45 offline tests (about 1 minute)
+python -m pytest                                  # 56 offline tests (about 1 minute)
 python -m socguard.sanitizer                      # demo of the Privacy Guard
 python -m socguard.features                       # prints the feature table + a demo
 python -m socguard.data_pipeline --sample         # synthetic data -> data/processed/
@@ -158,7 +158,7 @@ The Cisco Umbrella list (`rank,domain`, zipped) can be passed to `--tranco` beca
 | Batch Scanner | A CSV of URLs (a sample CSV is downloadable), scanned and logged to `audit_logs.db`, with a JSON IOC export. A label column (`label`, `is_phishing`, ...) grades the batch: ML-only and final-verdict precision, recall and F1. |
 | Scan History | The audit log with filters (verdict, source, mode, domain, date), row selection with a copyable URL, and CSV/JSON export of the filtered rows. |
 | Model Evaluation | Best-model tiles, a side-by-side table of the five models, a metric dot plot, prediction-time and feature-importance charts, the 300-DPI report figures, hypothesis tests, and the live test. |
-| Threat Feeds | Feed health tiles, one card per feed with an on/off switch, update and upload actions, and feed settings. |
+| Threat Intelligence | A catalogue of every source (free or API key), free feeds with an on/off switch that downloads the latest list when switched on, API integrations whose switch opens the key fields with *Save and test*, update and upload actions, and feed settings. |
 
 The sidebar holds the scoring mode (Hybrid = feeds and ML, or ML only), the decision threshold, how URLs are shown (plain text that is not clickable, or defanged) and the optional host lookups. The UI layer is in `ui/` (design tokens, escaped HTML components, chart styling) and `.streamlit/config.toml` (light and dark themes). See `docs/UI_AUDIT.md` for the audit, the design tokens and the contrast measurements.
 
@@ -210,7 +210,7 @@ The sidebar holds the scoring mode (Hybrid = feeds and ML, or ML only), the deci
 | Scope | Best model by CV F2 | Test recall | Test F1 | Test ROC-AUC |
 |---|---|---|---|---|
 | Host-name features (deployed) | XGBoost | 0.681 | 0.783 | 0.855 |
-| Full-URL features | XGBoost | 0.994 | 0.997 | 0.999 |
+| Full-URL features | SVM (RBF) | 0.994 | 0.997 | 0.998 |
 
 How to read this:
 
@@ -220,12 +220,12 @@ How to read this:
 
 The full numbers are in `outputs/reports/`. Single-URL latency for Random Forest (about 60 to 75 ms) is inflated by its `n_jobs=-1` setting, which adds overhead when predicting one row.
 
-## Threat-intel feeds (socguard/threat_intel.py, Threat Feeds page)
+## Threat-intel feeds (socguard/threat_intel.py, Threat Intelligence page)
 
 The app can check URLs against local copies of public feeds, alongside the ML score.
 
-* **Settings:** use the *Threat Feeds* page to switch each feed on or off with its own toggle, edit their URLs, add your own, and see each feed's last update, entry count and last error. Settings are saved to `config/feeds.json`, and the feed data to `intel/intel.db`. Both stay on your machine and are git-ignored.
-* **Defaults:** OpenPhish Community, Phishing.Database ACTIVE, Tranco Top Sites, and Cisco Umbrella (disabled). Check each provider's terms of use before you enable a feed.
+* **Settings:** use the *Threat Intelligence* page to switch each feed on or off with its own toggle, edit their URLs, add your own, and see each feed's last update, entry count and last error. Settings are saved to `config/feeds.json`, and the feed data to `intel/intel.db`. Both stay on your machine and are git-ignored.
+* **Defaults:** OpenPhish Community, Phishing.Database ACTIVE, Tranco Top Sites, and Cisco Umbrella (disabled). Off until switched on: Phishing.Database domains, URLhaus online URLs, Phishing Army and PhishTank verified online. Check each provider's terms of use before you enable a feed.
 * **Offline fallback:** if your network blocks a feed, download the file in a browser and load it with *Load a downloaded file*.
 * **Feed formats:** `lines` (one URL or domain per line), `rank_csv` (rank,domain lists such as Tranco and Umbrella), and `csv` (any CSV; name the URL column in the *column* field).
 * **Command line:** `python -m socguard.threat_intel refresh` (or `refresh --force`, `status`, `livetest --n 1000`).
@@ -238,8 +238,8 @@ The app can check URLs against local copies of public feeds, alongside the ML sc
 
 Live test on 2026-11-20 (1,000 Phishing.Database URLs against 1,000 Umbrella domains, deployed host-feature XGBoost):
 
-* Recall was 62%.
-* The false-alarm rate on popular domains was about 30%, against 4% on PhiUSIIL's own legitimate test URLs.
+* Recall was 64.3% and precision 68.6%.
+* The false-alarm rate on popular domains was 29.5%, against about 4% on PhiUSIIL's own legitimate test URLs.
 
 The model trained on PhiUSIIL does not transfer well to these popular domains. Retraining with a top-sites list as the legitimate class would probably help, but that changes the study design, so it has not been done here.
 
@@ -294,9 +294,15 @@ Generated with `python -m socguard.features`:
 * **Host lookups** are off by default. When on, only the root domain goes to RDAP and DNS.
 * **Custom HTML** in `ui/components.py` is escaped, and Streamlit sanitises it again. The details are in `docs/UI_AUDIT.md`.
 
+## External reputation services (socguard/external_intel.py)
+
+Optional online checks next to the ML score: VirusTotal, Google Safe Browsing, URLhaus, AbuseIPDB and PhishTank. Each is off until you switch it on and add your own key on the *Threat Intelligence* page. They run for single-URL inspections only, send the root domain by default, and appear as a fourth card in the URL report. The full list of free and key-based sources, what each one sends, and the decision policy are in [docs/THREAT_INTEL.md](docs/THREAT_INTEL.md).
+
 ## Things to verify (not tested from the build environment)
+
+- The external service endpoints, the new free feed URLs (URLhaus, Phishing Army, PhishTank) and the sign-up pages were written from the providers' public documentation and could not be reached from the build environment. Test each with *Save and test* or *Download now*.
 
 - `streamlit.testing` (used in `test_step2.py`) is newer Streamlit API. If that one test fails after a Streamlit upgrade, check the Streamlit docs.
 - The RDAP lookup (`https://rdap.org/domain/<name>`) and the Netcraft pivot URL format could not be reached from the build environment's network. Check both on your own connection before the demo.
 - The CheckPhish pivot links to the site's home page, because no URL format that pre-fills a domain could be confirmed.
-- Tests passed on Linux with Python 3.13 and 3.14. On Windows with Python 3.14, the earlier 42-test version passed. The current 45 tests, `run.bat` and the redesigned UI have not been run on Windows yet.
+- Tests passed on Linux with Python 3.13 and 3.14. On Windows with Python 3.14, the earlier 42-test version passed. The current 56 tests, `run.bat` and the redesigned UI have not been run on Windows yet.

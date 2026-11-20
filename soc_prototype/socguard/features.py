@@ -251,7 +251,11 @@ def parse_url(raw: str) -> ParsedURL:
 def to_host_scope(raw: str) -> str:
     """'https://www.Login.example.com:8443/a?b#c' -> 'login.example.com'."""
     p = parse_url(raw)
-    return p.host if p.ip_version else _WWW.sub("", p.host)
+    if p.ip_version:
+        return p.host
+    stripped = _WWW.sub("", p.host)
+    # 'www.org' would become 'org', which is not a domain: keep the host as it is then.
+    return stripped if "." in stripped else p.host
 
 
 # ------------------------------------------------------------- helpers

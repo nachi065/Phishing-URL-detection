@@ -195,3 +195,10 @@ def test_build_dataset_sample_mode(tmp_path):
     for name in ["train.csv", "test.csv", "data_report.json"]:
         assert (tmp_path / name).exists()
     assert parse_url(pd.read_csv(tmp_path / "train.csv")["url"][0]).host
+
+
+def test_host_scope_keeps_www_only_domain():
+    from socguard.features import to_host_scope
+
+    assert to_host_scope("http://www.org/x") == "www.org"
+    assert to_host_scope("https://www.Login.example.com/a") == "login.example.com"
