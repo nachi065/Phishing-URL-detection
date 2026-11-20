@@ -1,0 +1,10 @@
+# downloaded feeds and generated data stay local (size and licence terms)
+data/raw/*
+data/processed/*
+!data/raw/.gitkeep
+!data/processed/.gitkeep
+cache/*
+!cache/.gitkeep
+outputs/models/*
+!outputs/models/.gitkeep
+audit_logs.db
