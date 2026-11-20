@@ -4,7 +4,7 @@ DCA3202 capstone: *AI-Based Phishing URL Detection: A Comparative Analysis of Ma
 
 This folder is a new, self-contained codebase. The earlier Flask app in the repository root is left untouched.
 
-**Build status:** complete. It has the data pipeline, features, the five-model benchmark with hypothesis tests, and the Streamlit app, with 34 offline tests.
+**Build status:** complete. It has the data pipeline, features, the five-model benchmark with hypothesis tests, and the Streamlit app, threat-intel feeds, and 42 offline tests.
 
 ## Folder structure
 
@@ -20,10 +20,12 @@ soc_prototype/
 │   ├── data_pipeline.py        # loaders, cleaning, domain-grouped split, leakage/shortcut audits
 │   ├── model_io.py             # save/load the model bundle, local explanations
 │   ├── audit.py                # SQLite audit log + JSON IOC report
+│   ├── threat_intel.py         # feed settings, download, local store, matching, live test
 │   └── lists.py                # curated keywords, brands, shorteners, hosting platforms
 ├── tests/
 │   ├── test_step1.py           # 27 tests: sanitizer, features, pipeline
-│   └── test_step2.py           # 7 tests: statistics, training run, bundle, audit log, app
+│   ├── test_step2.py           # 8 tests: statistics, training run, bundle, audit log, app, live test
+│   └── test_threat_intel.py    # 7 tests: feed parsing, matching, verdict policy, settings
 ├── data/
 │   ├── raw/                    # put openphish feed.txt, tranco.csv, PhiUSIIL CSV here (git-ignored)
 │   └── processed/              # train.csv, test.csv, external_validation.csv, data_report.json
@@ -43,7 +45,7 @@ py -m venv .venv
 .venv\Scripts\Activate.ps1
 pip install -r requirements.txt
 
-python -m pytest                                  # 34 offline tests (about 1 minute)
+python -m pytest                                  # 42 offline tests (about 1 minute)
 python -m socguard.sanitizer                      # demo of the Privacy Guard
 python -m socguard.features                       # prints the feature table + a demo
 python -m socguard.data_pipeline --sample         # synthetic data -> data/processed/
@@ -120,6 +122,28 @@ How to read this:
 * McNemar did find a difference in the two models' overall error rates on the test set (p = 0.0002), but the recall gain is only +0.2 percentage points.
 
 The full numbers are in `outputs/reports/`. Single-URL latency for Random Forest (about 60 to 75 ms) is inflated by its `n_jobs=-1` setting, which adds overhead when predicting one row.
+
+## Threat-intel feeds (socguard/threat_intel.py, app tab 4)
+
+The app can check URLs against local copies of public feeds, alongside the ML score.
+
+* **Settings:** use the *Threat Intel Feeds* tab to enable or disable feeds, edit their URLs, add your own, and see each feed's last update, entry count and last error. Settings are saved to `config/feeds.json`, and the feed data to `intel/intel.db`. Both stay on your machine and are git-ignored.
+* **Defaults:** OpenPhish Community, Phishing.Database ACTIVE, Tranco Top Sites, and Cisco Umbrella (disabled). Check each provider's terms of use before you enable a feed.
+* **Offline fallback:** if your network blocks a feed, download the file in a browser and load it with *Load a downloaded file*.
+* **Command line:** `python -m socguard.threat_intel refresh` (or `refresh --force`, `status`, `livetest --n 1000`).
+* **Verdict policy:**
+  * A feed listing the exact URL makes the verdict phishing.
+  * A feed listing the same host also makes it phishing, except on shared platforms and popular sites.
+  * A match on the domain alone only adds a note.
+  * If the domain is on a popular-sites list and the ML model says phishing, the verdict becomes *needs review*.
+* **Live test:** the ML model alone scores fresh feed URLs against popular home pages, with domains used in training excluded. Feed matching is off during the test, so the feed is not tested against itself.
+
+Live test on 2026-11-20 (1,000 Phishing.Database URLs against 1,000 Umbrella domains, deployed host-feature XGBoost):
+
+* Recall was 62%.
+* The false-alarm rate on popular domains was about 30%, against 4% on PhiUSIIL's own legitimate test URLs.
+
+The model trained on PhiUSIIL does not transfer well to these popular domains. Retraining with a top-sites list as the legitimate class would probably help, but that changes the study design, so it has not been done here.
 
 ## Features
 

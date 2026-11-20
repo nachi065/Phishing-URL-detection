@@ -6,3 +6,5 @@ data/processed/*
 cache/*
 !cache/.gitkeep
 audit_logs.db
+intel/
+config/feeds.json

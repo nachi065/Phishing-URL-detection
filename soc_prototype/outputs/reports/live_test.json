@@ -1,0 +1,40 @@
+{
+  "generated_utc": "2026-11-20T15:04:59Z",
+  "model": "XGBoost",
+  "scope": "host",
+  "threshold": 0.5,
+  "phishing_urls": 1000,
+  "legit_homepages": 1000,
+  "recall_on_feed_phishing": 0.643,
+  "false_positive_rate_on_popular": 0.295,
+  "precision": 0.6855,
+  "feeds": [
+    {
+      "feed": "Phishing.Database ACTIVE",
+      "kind": "phishing",
+      "enabled": true,
+      "entries": 789015,
+      "last_update_utc": "2026-11-20T15:01:46Z",
+      "ok": true,
+      "source": "download",
+      "error": "",
+      "url": "https://raw.githubusercontent.com/Phishing-Database/Phishing.Database/master/phishing-links-ACTIVE.txt"
+    },
+    {
+      "feed": "Cisco Umbrella Top 1M",
+      "kind": "popular",
+      "enabled": true,
+      "entries": 19719,
+      "last_update_utc": "2026-11-20T15:02:34Z",
+      "ok": true,
+      "source": "download",
+      "error": "",
+      "url": "https://s3-us-west-1.amazonaws.com/umbrella-static/top-1m.csv.zip"
+    }
+  ],
+  "caveats": [
+    "Feed URLs can be old or already taken down; the model only sees the text.",
+    "Legitimate samples are home pages of popular domains, which are easier than real legitimate traffic (deep links, small sites).",
+    "Precision depends on the 1:1 class ratio chosen here, not on real-world prevalence."
+  ]
+}

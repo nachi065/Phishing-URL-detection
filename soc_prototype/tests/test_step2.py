@@ -90,6 +90,8 @@ def test_streamlit_app_runs(trained, tmp_path, monkeypatch):
 
     monkeypatch.setenv("SOCGUARD_OUTPUTS", str(trained))
     monkeypatch.setenv("SOCGUARD_DB", str(tmp_path / "audit.db"))
+    monkeypatch.setenv("SOCGUARD_INTEL_DB", str(tmp_path / "intel.db"))
+    monkeypatch.setenv("SOCGUARD_FEEDS_CONFIG", str(tmp_path / "feeds.json"))
     at = AppTest.from_file(os.path.join(os.path.dirname(te.__file__), "app.py"), default_timeout=60)
     at.run()
     assert not at.exception
@@ -97,3 +99,16 @@ def test_streamlit_app_runs(trained, tmp_path, monkeypatch):
     at.button[0].click().run()
     assert not at.exception
     assert any("Verdict" in e.value for e in at.error) or any("Verdict" in e.value for e in at.success)
+
+
+def test_live_test_uses_ml_only(trained, tmp_path):
+    from socguard.threat_intel import FeedConfig, ThreatIntel, live_test
+
+    ti = ThreatIntel(db_path=tmp_path / "i.db", config_path=tmp_path / "f.json")
+    ti.save_feeds([FeedConfig("P", "https://x.invalid/p", "phishing", "lines"),
+                   FeedConfig("T", "https://x.invalid/t", "popular", "rank_csv")])
+    ti.ingest_bytes("P", b"http://paypal.com.verify.xyz/login\nhttp://192.168.1.5/apple/id\n")
+    ti.ingest_bytes("T", b"1,wikipedia.org\n2,bbc.co.uk\n")
+    rep = live_test(load_bundle(trained / "models"), ti, 10, 10)
+    assert rep["phishing_urls"] == 2 and rep["legit_homepages"] == 2
+    assert 0 <= rep["recall_on_feed_phishing"] <= 1

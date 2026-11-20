@@ -22,7 +22,7 @@ CREATE TABLE IF NOT EXISTS scans (
     mode TEXT NOT NULL,               -- 'single' or 'batch'
     safe_url TEXT NOT NULL,           -- sanitised (privacy-stripped) URL
     root_domain TEXT,
-    verdict TEXT NOT NULL,            -- 'phishing', 'benign' or 'error'
+    verdict TEXT NOT NULL,            -- 'phishing', 'benign', 'review' or 'error'
     phishing_probability REAL,
     model_name TEXT,
     model_scope TEXT
@@ -85,6 +85,8 @@ def build_ioc_report(results: list[dict], *, batch_id: str, model_name: str,
             "root_domain": r["root_domain"],
             "verdict": r["verdict"],
             "phishing_probability": r["phishing_probability"],
+            "detection_source": r.get("verdict_source", "ml"),
+            "intel_matches": r.get("intel_matches", []),
             "risk_factors": r.get("risk_factors", []),
             "privacy": {"removed_tracking": r.get("removed_tracking", []),
                         "redacted_params": r.get("redacted_params", [])},
@@ -96,9 +98,11 @@ def build_ioc_report(results: list[dict], *, batch_id: str, model_name: str,
         "batch_id": batch_id,
         "generator": {"tool": "SOC-Lite Phishing URL Analyst", "model": model_name,
                       "feature_scope": model_scope, "decision_threshold": threshold,
-                      "analysis": "static lexical analysis only; no URL was fetched"},
+                      "analysis": "static lexical analysis plus local threat-feed lookup; "
+                                  "no URL was fetched"},
         "summary": {"urls_scanned": len(results), "phishing": n_ph,
                     "benign": sum(r["verdict"] == "benign" for r in results),
+                    "review": sum(r["verdict"] == "review" for r in results),
                     "errors": sum(r["verdict"] == "error" for r in results),
                     "unique_phishing_domains": len({r["root_domain"] for r in results
                                                     if r["verdict"] == "phishing"})},

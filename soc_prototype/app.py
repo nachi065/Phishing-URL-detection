@@ -28,6 +28,7 @@ from socguard.audit import build_ioc_report, ioc_json, log_scans, new_batch_id, 
 from socguard.features import FEATURE_SPECS, HostLookup, risk_factors
 from socguard.model_io import load_bundle
 from socguard.sanitizer import UnsafeInputError, pivot_links, sanitize_url
+from socguard.threat_intel import FeedConfig, ThreatIntel, combine, live_test
 
 ROOT = Path(__file__).resolve().parent
 # Environment overrides exist so the tests can point the app at temporary folders.
@@ -36,6 +37,8 @@ MODEL_DIR = OUTPUTS / "models"
 REPORTS = OUTPUTS / "reports"
 CHARTS = OUTPUTS / "charts"
 DB_PATH = Path(os.environ.get("SOCGUARD_DB", ROOT / "audit_logs.db"))
+INTEL_DB = Path(os.environ.get("SOCGUARD_INTEL_DB", ROOT / "intel" / "intel.db"))
+FEEDS_CONFIG = Path(os.environ.get("SOCGUARD_FEEDS_CONFIG", ROOT / "config" / "feeds.json"))
 MAX_BATCH_ROWS = 5000
 FEATURE_DESC = {f.name: f.description for f in FEATURE_SPECS}
 SEVERITY_LABEL = {"high": "HIGH", "medium": "MEDIUM", "low": "LOW"}
@@ -49,12 +52,18 @@ def get_bundle():
 
 
 @st.cache_resource
+def get_intel():
+    return ThreatIntel(db_path=INTEL_DB, config_path=FEEDS_CONFIG)
+
+
+@st.cache_resource
 def get_lookup():
     return HostLookup(cache_path=ROOT / "cache" / "host_lookup.json", timeout=2.0)
 
 
-def analyse(urls: list[str], bundle, threshold: float) -> list[dict]:
-    """Sanitise and score many URLs. Invalid ones get verdict 'error'."""
+def analyse(urls: list[str], bundle, threshold: float, intel: ThreatIntel | None = None) -> list[dict]:
+    """Sanitise and score many URLs, then combine the ML score with local
+    threat-feed matches (if intel is given). Invalid inputs get verdict 'error'."""
     rows, ok_idx, ok_urls = [], [], []
     for i, u in enumerate(urls):
         u = str(u).strip()
@@ -81,8 +90,12 @@ def analyse(urls: list[str], bundle, threshold: float) -> list[dict]:
             probs = bundle.predict_proba(valid_urls)
             for i, u, p in zip(valid, valid_urls, probs):
                 rows[i]["phishing_probability"] = round(float(p), 4)
-                rows[i]["verdict"] = "phishing" if p >= threshold else "benign"
+                rows[i]["ml_verdict"] = "phishing" if p >= threshold else "benign"
                 rows[i]["risk_factors"] = [r["message"] for r in risk_factors(u)]
+                matches = intel.lookup(u) if intel is not None else []
+                fused = combine(float(p), threshold, matches, u)
+                rows[i].update(verdict=fused["verdict"], verdict_source=fused["source"],
+                               intel_reason=fused["reason"], intel_matches=matches)
     return rows
 
 
@@ -129,9 +142,18 @@ use_lookup = st.sidebar.toggle(
 if use_lookup:
     st.sidebar.warning("The owner of a malicious domain may see that its name was looked up "
                        "through DNS. Keep this off for sensitive investigations.")
+intel_store = get_intel()
+loaded_feeds = [f for f in intel_store.status() if f["enabled"] and f["entries"]]
+use_intel = st.sidebar.toggle(
+    "Use threat-intel feeds", value=bool(loaded_feeds),
+    help="Checks URLs against the local copies of the enabled feeds (offline lookup).")
+st.sidebar.caption(f"Feeds loaded: {len(loaded_feeds)} "
+                   f"({sum(f['entries'] for f in loaded_feeds):,} entries). Manage them in the "
+                   "Threat Intel Feeds tab.")
+intel = intel_store if use_intel else None
 
-tab1, tab2, tab3 = st.tabs(["🔎 Live URL Inspector", "📄 Batch CSV Scanner & SOC Export",
-                            "📊 Model Benchmark & Thesis Analytics"])
+tab1, tab2, tab3, tab4 = st.tabs(["🔎 Live URL Inspector", "📄 Batch CSV Scanner & SOC Export",
+                                  "📊 Model Benchmark & Thesis Analytics", "⚙️ Threat Intel Feeds"])
 
 # ================================================================ tab 1
 with tab1:
@@ -141,7 +163,7 @@ with tab1:
                             help="Defanged input (hxxp, [.]) is accepted.")
         submitted = st.form_submit_button("Inspect", type="primary")
     if submitted and raw.strip():
-        res = analyse([raw], bundle, threshold)[0]
+        res = analyse([raw], bundle, threshold, intel)[0]
         if res["verdict"] == "error":
             st.error(f"Could not analyse this input: {res.get('error', 'invalid URL')}")
         else:
@@ -165,10 +187,18 @@ with tab1:
             c1, c2 = st.columns([1, 1.3])
             with c1:
                 p = res["phishing_probability"]
+                ml_txt = f"ML score {p:.1%}, threshold {threshold:.0%}"
                 if res["verdict"] == "phishing":
-                    st.error(f"Verdict: PHISHING  (score {p:.1%} ≥ threshold {threshold:.0%})")
+                    src = "threat feed" if res["verdict_source"] == "feed" else "ML model"
+                    st.error(f"Verdict: PHISHING (by {src}; {ml_txt})")
+                elif res["verdict"] == "review":
+                    st.warning(f"Verdict: NEEDS REVIEW ({ml_txt})")
                 else:
-                    st.success(f"Verdict: BENIGN  (score {p:.1%} < threshold {threshold:.0%})")
+                    st.success(f"Verdict: BENIGN ({ml_txt})")
+                if res.get("intel_reason"):
+                    st.caption("Threat intel: " + res["intel_reason"])
+                elif intel is not None:
+                    st.caption("Threat intel: no match in the enabled feeds.")
                 st.plotly_chart(gauge(p, threshold), width="stretch")
                 st.markdown(f"**Root domain:** `{res['root_domain']}`")
                 st.markdown("**Analyst pivots** (root domain only)")
@@ -225,7 +255,7 @@ with tab2:
             st.write(f"Column **{col}**: {len(urls):,} URLs")
             if st.button("Run batch scan", type="primary"):
                 with st.spinner("Scoring URLs..."):
-                    results = analyse(urls, bundle, threshold)
+                    results = analyse(urls, bundle, threshold, intel)
                 batch_id = new_batch_id()
                 log_scans(DB_PATH, results, batch_id=batch_id, mode="batch",
                           model_name=sch["model_name"], model_scope=sch["scope"])
@@ -234,12 +264,17 @@ with tab2:
         b = st.session_state["batch"]
         res_df = pd.DataFrame(b["results"])
         n_ph = int((res_df["verdict"] == "phishing").sum())
-        m1, m2, m3, m4 = st.columns(4)
+        m1, m2, m3, m4, m5 = st.columns(5)
         m1.metric("Scanned", f"{len(res_df):,}")
         m2.metric("Phishing", f"{n_ph:,}")
-        m3.metric("Benign", f"{int((res_df['verdict'] == 'benign').sum()):,}")
-        m4.metric("Errors", f"{int((res_df['verdict'] == 'error').sum()):,}")
-        show = res_df[["defanged_url", "root_domain", "verdict", "phishing_probability"]]
+        m3.metric("Needs review", f"{int((res_df['verdict'] == 'review').sum()):,}")
+        m4.metric("Benign", f"{int((res_df['verdict'] == 'benign').sum()):,}")
+        m5.metric("Errors", f"{int((res_df['verdict'] == 'error').sum()):,}")
+        for col in ("verdict_source", "intel_reason"):
+            if col not in res_df:
+                res_df[col] = ""
+        show = res_df[["defanged_url", "root_domain", "verdict", "verdict_source",
+                       "phishing_probability", "intel_reason"]]
         st.dataframe(show.sort_values("phishing_probability", ascending=False, na_position="last"),
                      hide_index=True, width="stretch")
         report = build_ioc_report(b["results"], batch_id=b["id"], model_name=sch["model_name"],
@@ -292,3 +327,83 @@ with tab3:
         if dr.exists():
             with st.expander("Data cleaning, leakage and shortcut audit"):
                 st.json(json.loads(dr.read_text(encoding="utf-8")))
+
+# ================================================================ tab 4
+with tab4:
+    st.subheader("Threat Intel Feeds")
+    st.caption("Feeds are downloaded as list files and stored locally (intel/intel.db). "
+               "The URLs inside them are never opened. Check each provider's terms of use.")
+    status = pd.DataFrame(intel_store.status())
+    st.markdown("#### Status")
+    st.dataframe(status[["feed", "kind", "enabled", "entries", "last_update_utc", "ok", "source", "error"]],
+                 hide_index=True, width="stretch")
+
+    st.markdown("#### Settings")
+    cfg_df = pd.DataFrame([vars(f) for f in intel_store.feeds()])
+    edited = st.data_editor(
+        cfg_df, num_rows="dynamic", hide_index=True, width="stretch", key="feed_editor",
+        column_config={
+            "kind": st.column_config.SelectboxColumn("kind", options=["phishing", "popular"], required=True),
+            "fmt": st.column_config.SelectboxColumn("format", options=["lines", "rank_csv"], required=True),
+            "enabled": st.column_config.CheckboxColumn("enabled"),
+            "refresh_hours": st.column_config.NumberColumn("refresh (h)", min_value=1, step=1),
+            "top_n": st.column_config.NumberColumn("top N", min_value=1, step=1000),
+        })
+    if st.button("Save feed settings"):
+        try:
+            feeds = []
+            for r in edited.to_dict("records"):
+                if not str(r.get("name") or "").strip():
+                    continue
+                top_n = r.get("top_n")
+                feeds.append(FeedConfig(
+                    name=str(r["name"]).strip(), url=str(r["url"]).strip(), kind=r["kind"],
+                    fmt=r["fmt"], enabled=bool(r["enabled"]),
+                    refresh_hours=int(r.get("refresh_hours") or 24),
+                    top_n=None if pd.isna(top_n) else int(top_n), notes=str(r.get("notes") or "")))
+            intel_store.save_feeds(feeds)
+            st.success(f"Saved {len(feeds)} feeds to {FEEDS_CONFIG.name}.")
+        except (ValueError, KeyError) as exc:
+            st.error(f"Not saved: {exc}")
+
+    st.markdown("#### Update feeds")
+    names = [f.name for f in intel_store.feeds()]
+    c1, c2 = st.columns(2)
+    with c1:
+        pick = st.selectbox("Feed", names)
+        if st.button("Download now"):
+            with st.spinner(f"Downloading {pick} (large lists can take a minute)..."):
+                r = intel_store.refresh(pick)
+            (st.success if r["ok"] else st.error)(
+                f"{pick}: {r['entries']:,} entries" + (f" | {r['error']}" if r["error"] else ""))
+        if st.button("Update all enabled feeds that are due"):
+            with st.spinner("Downloading..."):
+                for r in intel_store.refresh_due():
+                    (st.success if r["ok"] else st.error)(
+                        f"{r['feed']}: {r['entries']:,} entries" + (f" | {r['error']}" if r["error"] else ""))
+    with c2:
+        up_feed = st.selectbox("Load a downloaded file into", names, key="up_feed")
+        up_file = st.file_uploader("Feed file (txt, csv or zip)", type=["txt", "csv", "zip"], key="feed_file")
+        if up_file is not None and st.button("Load file"):
+            r = intel_store.ingest_bytes(up_feed, up_file.getvalue())
+            st.success(f"{up_feed}: {r['entries']:,} entries loaded from upload.")
+
+    st.markdown("#### Live test of the ML model")
+    st.caption("Scores fresh phishing-feed URLs and popular-site home pages with the ML model only "
+               "(feed matching off, to avoid testing the feed against itself). Domains used in "
+               "training are excluded when data/processed/train.csv is present.")
+    n_live = st.number_input("URLs per class", 100, 10000, 1000, 100)
+    if st.button("Run live test"):
+        tr = ROOT / "data" / "processed" / "train.csv"
+        excl = set(pd.read_csv(tr, usecols=["group"])["group"]) if tr.exists() else set()
+        try:
+            rep = live_test(bundle, intel_store, int(n_live), int(n_live), excl)
+            k1, k2, k3 = st.columns(3)
+            k1.metric("Recall on feed phishing", f"{rep['recall_on_feed_phishing']:.1%}")
+            k2.metric("False alarms on popular sites", f"{rep['false_positive_rate_on_popular']:.1%}")
+            k3.metric("Precision (1:1 mix)", f"{rep['precision']:.1%}")
+            for c in rep["caveats"]:
+                st.caption("• " + c)
+            (REPORTS / "live_test.json").write_text(json.dumps(rep, indent=2), encoding="utf-8")
+        except SystemExit as exc:
+            st.error(str(exc))
