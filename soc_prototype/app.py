@@ -2,16 +2,18 @@
 
 Run:  streamlit run app.py
 
-Tabs
-  1. Live URL Inspector  - privacy-stripped URL, verdict with confidence gauge,
-                           top contributing factors, safe analyst pivots.
-  2. Batch CSV Scanner   - batch inference, SQLite audit log, JSON IOC export.
-  3. Model Benchmark     - saved comparison tables, hypothesis tests and the
-                           300-DPI charts from train_eval.py.
+Pages
+  Operations     Dashboard, Test a URL, Batch Scanner, Scan History
+  Model & intel  Model Evaluation, Threat Feeds
 
 Safety: the app never fetches, renders or follows a submitted URL. It analyses
-the text of the URL only. The optional host lookups (off by default) send only
-the root domain to RDAP/DNS, never the full URL.
+the text of the URL only. URLs are displayed defanged (hxxp, [.]) and never as
+clickable links. The optional host lookups (off by default) send only the root
+domain to RDAP/DNS, never the full URL.
+
+UI code lives in ui/: tokens.css (design tokens), components.py (escaped HTML
+components) and charts.py (chart styling). Model, feature, feed and audit logic
+stays in socguard/ and is unchanged by the UI layer.
 """
 
 from __future__ import annotations
@@ -25,12 +27,14 @@ import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
 
-from socguard.audit import (all_scans, build_ioc_report, ioc_json, log_scans, new_batch_id, now_utc,
-                            recent_scans)
-from socguard.features import FEATURE_SPECS, HostLookup, brand_impersonation_hits, parse_url, risk_factors
+from socguard.audit import all_scans, build_ioc_report, ioc_json, log_scans, new_batch_id, now_utc
+from socguard.features import (FEATURE_SPECS, HostLookup, brand_impersonation_hits, extract_features, parse_url,
+                               risk_factors)
 from socguard.model_io import load_bundle
-from socguard.sanitizer import UnsafeInputError, defang, pivot_links, sanitize_url
+from socguard.sanitizer import UnsafeInputError, defang, pivot_links, refang, sanitize_url
 from socguard.threat_intel import FeedConfig, ThreatIntel, combine, live_test
+from ui import charts as ch
+from ui import components as ui
 
 ROOT = Path(__file__).resolve().parent
 # Environment overrides exist so the tests can point the app at temporary folders.
@@ -43,9 +47,19 @@ INTEL_DB = Path(os.environ.get("SOCGUARD_INTEL_DB", ROOT / "intel" / "intel.db")
 FEEDS_CONFIG = Path(os.environ.get("SOCGUARD_FEEDS_CONFIG", ROOT / "config" / "feeds.json"))
 MAX_BATCH_ROWS = 5000
 FEATURE_DESC = {f.name: f.description for f in FEATURE_SPECS}
-SEVERITY_LABEL = {"high": "HIGH", "medium": "MEDIUM", "low": "LOW"}
 
-st.set_page_config(page_title="SOC-Lite Phishing URL Analyst", page_icon="🛡️", layout="wide")
+# Sample inputs for demos. They are shown defanged and only ever analysed as text.
+PRESETS = {
+    "Benign site": "https://www.wikipedia.org/wiki/Phishing",
+    "Brand lookalike": "hxxp://paypal.com.secure-login[.]xyz/verify?email=analyst@example.com&utm_source=mail",
+    "Raw IP host": "hxxp://192.168.4[.]20/bank/login",
+    "Punycode host": "hxxps://xn--pple-43d[.]com/account",
+    "URL shortener": "hxxps://bit[.]ly/3AbCdEf",
+    "Free hosting": "hxxps://secure-update-account.web[.]app/signin",
+}
+
+st.set_page_config(page_title="SOC-Lite Phishing URL Analyst", page_icon=":material/shield:", layout="wide")
+ui.inject_css()
 
 
 @st.cache_resource
@@ -63,9 +77,13 @@ def get_lookup():
     return HostLookup(cache_path=ROOT / "cache" / "host_lookup.json", timeout=2.0)
 
 
+# ================================================================ analysis (backend wiring)
 def analyse(urls: list[str], bundle, threshold: float, intel: ThreatIntel | None = None) -> list[dict]:
     """Sanitise and score many URLs, then combine the ML score with local
-    threat-feed matches (if intel is given). Invalid inputs get verdict 'error'."""
+    threat-feed matches (if intel is given). Invalid inputs get verdict 'error'.
+
+    Defanged input (hxxp, [.]) is refanged before scoring, because the model and
+    the URL parser need the real characters. Nothing is fetched either way."""
     rows, ok_idx, ok_urls = [], [], []
     for i, u in enumerate(urls):
         u = str(u).strip()
@@ -74,7 +92,7 @@ def analyse(urls: list[str], bundle, threshold: float, intel: ThreatIntel | None
             rows.append({"input_index": i, **s.to_log_dict(), "verdict": None,
                          "phishing_probability": None})
             ok_idx.append(i)
-            ok_urls.append(u)
+            ok_urls.append(refang(u))
         except (UnsafeInputError, ValueError) as exc:
             rows.append({"input_index": i, "safe_url": "(invalid input)", "defanged_url": "(invalid input)",
                          "root_domain": "", "verdict": "error", "phishing_probability": None,
@@ -101,22 +119,6 @@ def analyse(urls: list[str], bundle, threshold: float, intel: ThreatIntel | None
     return rows
 
 
-def gauge(prob: float, threshold: float) -> go.Figure:
-    fig = go.Figure(go.Indicator(
-        mode="gauge+number", value=prob * 100,
-        number={"suffix": "%", "valueformat": ".1f"},
-        title={"text": "Phishing probability"},
-        gauge={
-            "axis": {"range": [0, 100]},
-            "bar": {"color": "#c62828" if prob >= threshold else "#2e7d32", "thickness": 0.3},
-            "steps": [{"range": [0, threshold * 100], "color": "#e8f5e9"},
-                      {"range": [threshold * 100, 100], "color": "#ffebee"}],
-            "threshold": {"line": {"color": "#0b0b0b", "width": 3}, "value": threshold * 100},
-        }))
-    fig.update_layout(height=260, margin=dict(l=40, r=40, t=50, b=10))
-    return fig
-
-
 FORMULAS = {
     "hostname_entropy": "H = -sum(p_c * log2 p_c) over the characters c of the host name",
     "path_entropy": "H = -sum(p_c * log2 p_c) over the characters c of the path",
@@ -132,40 +134,34 @@ def sigmoid(x: float) -> float:
     return 1.0 / (1.0 + math.exp(-x))
 
 
-def waterfall(bd: dict, top: int = 10) -> go.Figure:
-    rows = bd["contributions"]
-    head, rest = rows[:top], rows[top:]
-    names = ["base value (average URL)"] + [r["feature"] for r in head]
-    vals = [bd["base_value"]] + [r["contribution"] for r in head]
-    if rest:
-        names.append(f"{len(rest)} other features")
-        vals.append(sum(r["contribution"] for r in rest))
-    names.append("final score (log-odds)")
-    vals.append(0)
-    fig = go.Figure(go.Waterfall(
-        orientation="h", y=names, x=vals, measure=["absolute"] + ["relative"] * (len(names) - 2) + ["total"],
-        text=[f"{v:+.3f}" for v in vals[:-1]] + [f"{bd['margin']:+.3f}"], textposition="outside",
-        increasing={"marker": {"color": "#c62828"}}, decreasing={"marker": {"color": "#2e7d32"}},
-        totals={"marker": {"color": "#2a78d6"}}, connector={"line": {"color": "#b0b0b0", "width": 1}}))
-    fig.update_layout(height=60 + 30 * len(names), margin=dict(l=10, r=40, t=10, b=30),
-                      yaxis={"autorange": "reversed"}, xaxis_title="log-odds of phishing (+ = more phishing)",
-                      showlegend=False)
-    return fig
-
-
 def url_structure(safe_url: str) -> list[dict]:
     p = parse_url(safe_url)
     return [
         {"part": "scheme", "value": p.scheme or "(none)"},
-        {"part": "host", "value": p.host},
+        {"part": "host", "value": defang(p.host)},
         {"part": "sub-domain", "value": p.subdomain or "(none)"},
-        {"part": "registered domain (eTLD+1)", "value": p.root_domain},
+        {"part": "registered domain (eTLD+1)", "value": defang(p.root_domain)},
         {"part": "public suffix (TLD)", "value": p.suffix or "(IP address)"},
         {"part": "port", "value": str(p.port) if p.port else "(default)"},
         {"part": "path", "value": p.path or "/"},
         {"part": "query", "value": p.query or "(none)"},
         {"part": "IP address host", "value": f"IPv{p.ip_version}" if p.ip_version else "no"},
     ]
+
+
+def privacy_actions(res: dict) -> list[str]:
+    notes = []
+    if res.get("removed_tracking"):
+        notes.append("Removed tracking parameters: " + ", ".join(res["removed_tracking"]))
+    if res.get("redacted_params"):
+        notes.append("Redacted values of: " + ", ".join(res["redacted_params"]))
+    if res.get("redacted_path_segments"):
+        notes.append(f"Redacted {res['redacted_path_segments']} secret-looking path segment(s)")
+    if res.get("removed_userinfo"):
+        notes.append("Removed user-info (user:pass@)")
+    if res.get("removed_fragment"):
+        notes.append("Removed #fragment")
+    return notes
 
 
 def analysis_report_md(res: dict, bd: dict, threshold: float, rules: list[dict]) -> str:
@@ -175,12 +171,7 @@ def analysis_report_md(res: dict, bd: dict, threshold: float, rules: list[dict])
              f"* Model: {bd['model']} ({bd['scope']} features, {len(bd['contributions'])} features)",
              f"* Decision threshold: {threshold:.2f}", "",
              "## 1. Input (privacy-stripped, defanged)", "", f"`{res['defanged_url']}`", ""]
-    pg = [f"removed tracking: {', '.join(res['removed_tracking'])}" if res["removed_tracking"] else "",
-          f"redacted values of: {', '.join(res['redacted_params'])}" if res["redacted_params"] else "",
-          f"redacted path segments: {res['redacted_path_segments']}" if res["redacted_path_segments"] else "",
-          "removed user-info" if res["removed_userinfo"] else "",
-          "removed fragment" if res["removed_fragment"] else ""]
-    lines += ["Privacy Guard: " + ("; ".join(x for x in pg if x) or "nothing sensitive found"), "",
+    lines += ["Privacy Guard: " + ("; ".join(privacy_actions(res)) or "nothing sensitive found"), "",
               "## 2. URL structure", "", "| Part | Value |", "|---|---|"]
     lines += [f"| {r['part']} | `{r['value']}` |" for r in url_structure(res["safe_url"])]
     unit = "log-odds" if bd["exact"] else "probability points (approx.)"
@@ -215,54 +206,9 @@ def analysis_report_md(res: dict, bd: dict, threshold: float, rules: list[dict])
     return "\n".join(lines)
 
 
-def render_calculation(res: dict, bd: dict, threshold: float, intel_on: bool) -> None:
-    st.markdown("### How this score was calculated")
-    s1, s2 = st.columns([1, 1.4])
-    with s1:
-        st.markdown("**Step 1. URL structure**")
-        st.dataframe(pd.DataFrame(url_structure(res["safe_url"])), hide_index=True, width="stretch")
-    with s2:
-        st.markdown(f"**Step 2. Feature vector** ({len(bd['contributions'])} features, {bd['scope']} scope)")
-        fv = pd.DataFrame(bd["contributions"])[["feature", "value", "typical_legit_value"]]
-        fv["definition"] = fv["feature"].map(lambda f: FORMULAS.get(f, FEATURE_DESC.get(f, "")))
-        st.dataframe(fv, hide_index=True, width="stretch", height=320)
-    st.markdown("**Step 3. Model computation**")
-    if bd["exact"]:
-        s_sum = sum(r["contribution"] for r in bd["contributions"])
-        st.plotly_chart(waterfall(bd), width="stretch")
-        st.markdown(
-            f"The model starts from its average log-odds **{bd['base_value']:+.3f}**, every feature adds "
-            f"or subtracts its contribution (red = towards phishing, green = towards benign), giving "
-            f"**{bd['base_value']:+.3f} {s_sum:+.3f} = {bd['margin']:+.3f}** log-odds.")
-        st.latex(r"p = \frac{1}{1 + e^{-(%.3f)}} = %.4f" % (bd["margin"], sigmoid(bd["margin"])))
-        st.caption(f"Method: {bd['method']}. These contributions are exact: they add up to the score.")
-    else:
-        st.caption(f"Method: {bd['method']}. Exact decomposition is available for XGBoost and "
-                   "Logistic Regression only.")
-    st.markdown("**Step 4. Decision**")
-    ml = "PHISHING" if res["phishing_probability"] >= threshold else "BENIGN"
-    st.markdown(
-        f"* ML: {res['phishing_probability']:.4f} {'≥' if ml == 'PHISHING' else '<'} threshold "
-        f"{threshold:.2f} → **{ml}**\n"
-        f"* Threat intel: {res.get('intel_reason') or ('no match in the enabled feeds' if intel_on else 'feeds switched off')}\n"
-        f"* Final verdict: **{res['verdict'].upper()}** (decided by {res.get('verdict_source', 'ml')})")
-    rules = risk_factors(res["safe_url"])
-    md = analysis_report_md(res, bd, threshold, rules)
-    d1, d2 = st.columns(2)
-    d1.download_button("Download analysis report (Markdown)", md,
-                       file_name=f"url_analysis_{res['root_domain'] or 'url'}.md", mime="text/markdown")
-    d2.download_button("Download analysis data (JSON)",
-                       json.dumps({"input": {k: res[k] for k in ("safe_url", "defanged_url", "root_domain")},
-                                   "breakdown": bd, "verdict": res["verdict"],
-                                   "verdict_source": res.get("verdict_source"),
-                                   "intel_reason": res.get("intel_reason")}, indent=2, default=float),
-                       file_name=f"url_analysis_{res['root_domain'] or 'url'}.json", mime="application/json")
-
-
 LABEL_COLUMNS = {"label", "is_phishing", "class", "y", "target"}
 POSITIVE = {"1", "phishing", "phish", "malicious", "bad", "true", "yes"}
 NEGATIVE = {"0", "legitimate", "legit", "benign", "good", "false", "no"}
-VERDICT_COLORS = {"phishing": "#c62828", "review": "#b07800", "benign": "#2e7d32"}
 
 
 def parse_label(v) -> int | None:
@@ -270,20 +216,18 @@ def parse_label(v) -> int | None:
     return 1 if t in POSITIVE else (0 if t in NEGATIVE else None)
 
 
-def grade_batch(res_df: pd.DataFrame, labels: list) -> None:
+def grade_rows(res_df: pd.DataFrame, labels: list) -> list[dict]:
     """Metrics for a labelled batch: ML alone vs final verdict (ML + feeds)."""
     from sklearn.metrics import confusion_matrix
 
     df = res_df.assign(y=labels)
     df = df[(df["verdict"] != "error") & df["y"].notna()]
-    if df.empty or df["y"].nunique() < 1:
-        st.info("No usable labels found (use 1/0 or phishing/legitimate).")
-        return
-    st.markdown("#### Grading against your labels")
+    if df.empty:
+        return []
     y = df["y"].astype(int).to_numpy()
     rows = []
     for name, pred in [("ML model only", (df["ml_verdict"] == "phishing").astype(int).to_numpy()),
-                       ("Final verdict (ML + feeds; review counts as flagged)",
+                       ("Final verdict (ML + feeds, review counts as flagged)",
                         df["verdict"].isin(["phishing", "review"]).astype(int).to_numpy())]:
         tn, fp, fn, tp = confusion_matrix(y, pred, labels=[0, 1]).ravel()
         rows.append({"decision": name, "URLs": len(y), "accuracy": (tp + tn) / len(y),
@@ -292,140 +236,321 @@ def grade_batch(res_df: pd.DataFrame, labels: list) -> None:
                      "F1": 2 * tp / (2 * tp + fp + fn) if tp else 0.0,
                      "false-alarm rate": fp / (fp + tn) if fp + tn else float("nan"),
                      "TP": tp, "FP": fp, "TN": tn, "FN": fn})
-    st.dataframe(pd.DataFrame(rows).round(4), hide_index=True, width="stretch")
-    st.caption("Recall = phishing caught / all phishing. False-alarm rate = legitimate flagged / "
-               "all legitimate. Rows with errors or unreadable labels are left out.")
+    return rows
+
+
+def verdict_text(v) -> str:
+    return ui.VERDICT.get(v, ui.VERDICT["error"])["long"]
+
+
+def source_text(v) -> str:
+    return ui.SOURCE.get(v or "ml", str(v))
 
 
 # ================================================================ sidebar
-st.sidebar.title("🛡️ SOC-Lite")
-st.sidebar.caption("Static analysis only: submitted URLs are never opened.")
 try:
     bundle = get_bundle()
 except FileNotFoundError:
-    st.title("SOC-Lite Phishing URL Analyst")
-    st.error("No trained model found in outputs/models. Run this first:\n\n"
-             "`python -m socguard.data_pipeline --sample`  then  `python train_eval.py`")
+    ui.page_header("SOC-Lite Phishing URL Analyst", eyebrow="Setup needed")
+    st.error("No trained model found in outputs/models. Run `python -m socguard.data_pipeline --sample` "
+             "and then `python train_eval.py`.")
     st.stop()
 
 sch = bundle.schema
-st.sidebar.markdown(f"**Model:** {sch['model_name']}  \n**Features:** {sch['scope']} scope "
-                    f"({len(bundle.features)})  \n**Trained rows:** {sch.get('trained_on_rows', 'n/a'):,}")
-if "test_metrics" in sch:
-    tm = sch["test_metrics"]
-    st.sidebar.markdown(f"Test recall **{tm['recall']:.3f}**, F1 **{tm['f1']:.3f}**, "
-                        f"ROC-AUC **{tm['roc_auc']:.3f}**")
-threshold = st.sidebar.slider("Decision threshold", 0.05, 0.95, float(bundle.threshold), 0.05,
-                              help="Lower = catch more phishing (higher recall) but more false alarms.")
-use_lookup = st.sidebar.toggle(
-    "Host lookups (RDAP age, DNS A/MX)", value=False,
-    help="Sends only the root domain to RDAP and your DNS resolver, 2 s timeout, cached. "
-         "Shown as context; the model does not use them.")
-if use_lookup:
-    st.sidebar.warning("The owner of a malicious domain may see that its name was looked up "
-                       "through DNS. Keep this off for sensitive investigations.")
 intel_store = get_intel()
 loaded_feeds = [f for f in intel_store.status() if f["enabled"] and f["entries"]]
-use_intel = st.sidebar.toggle(
-    "Use threat-intel feeds", value=bool(loaded_feeds),
-    help="Checks URLs against the local copies of the enabled feeds (offline lookup).")
-st.sidebar.caption(f"Feeds loaded: {len(loaded_feeds)} "
-                   f"({sum(f['entries'] for f in loaded_feeds):,} entries). Manage them on the "
-                   "Threat Feeds page.")
-intel = intel_store if use_intel else None
+
+st.logo(str(ROOT / "ui" / "logo.svg"), size="large", icon_image=str(ROOT / "ui" / "logo_icon.svg"))
+with st.sidebar:
+    st.caption("Phishing URL Analyst. Static analysis only: submitted URLs are never opened or fetched.")
+    st.markdown("**Scoring**")
+    mode = st.segmented_control(
+        "Scoring mode", ["Hybrid", "ML only"], default="Hybrid" if loaded_feeds else "ML only",
+        key="scoring_mode", label_visibility="collapsed",
+        help="Hybrid checks the enabled threat feeds first, then the ML model. ML only ignores the feeds.")
+    mode = mode or "ML only"
+    threshold = st.slider("Decision threshold", 0.05, 0.95, float(bundle.threshold), 0.05,
+                          help="URLs with an ML probability at or above this value are flagged. Lower catches "
+                               "more phishing (higher recall) but raises more false alarms.")
+    use_lookup = st.toggle(
+        "Host lookups (RDAP age, DNS A/MX)", value=False,
+        help="Sends only the root domain to RDAP and your DNS resolver, 2 s timeout, cached. "
+             "Shown as context; the model does not use them.")
+    if use_lookup:
+        st.warning("The owner of a malicious domain may see that its name was looked up through DNS. "
+                   "Keep this off for sensitive investigations.", icon=":material/visibility:")
+    st.caption(f"Feeds loaded: {len(loaded_feeds)} ({sum(f['entries'] for f in loaded_feeds):,} entries)")
+    st.markdown("**Deployed model**")
+    tm = sch.get("test_metrics", {})
+    ui.key_values([("Model", sch["model_name"]),
+                   ("Features", f"{len(bundle.features)}, {sch['scope']}"),
+                   ("Training rows", f"{sch.get('trained_on_rows', 0):,}")]
+                  + [(f"Test {k.replace('_', '-')}", f"{v:.3f}") for k, v in tm.items()
+                     if k in ("recall", "f1", "roc_auc")], target=st.sidebar)
+intel = intel_store if mode == "Hybrid" else None
+
+
+# ================================================================ page: Test a URL
+def _use_preset() -> None:
+    choice = st.session_state.get("preset")
+    if choice:
+        st.session_state["url_input"] = PRESETS[choice]
+        st.session_state["run_url"] = PRESETS[choice]
+
+
+def _run_inspection(raw: str) -> None:
+    res = analyse([raw], bundle, threshold, intel)[0]
+    entry = {"res": res, "raw": raw, "threshold": threshold, "intel_on": intel is not None}
+    if res["verdict"] != "error":
+        u = refang(raw.strip())
+        entry["bd"] = bundle.breakdown(u)
+        entry["rules"] = risk_factors(u)
+        entry["features"] = extract_features(u, "full")
+        log_scans(DB_PATH, [res], batch_id=new_batch_id(), mode="single",
+                  model_name=sch["model_name"], model_scope=sch["scope"])
+    st.session_state["inspect_entry"] = entry
+
 
 def page_inspect():
-    st.title("🔎 Test a URL")
-    st.caption("Paste one URL. It is analysed as text only and never opened.")
-    with st.form("inspect"):
-        raw = st.text_input("URL to inspect", placeholder="e.g. hxxp://paypal.com.secure-login[.]xyz/verify",
-                            help="Defanged input (hxxp, [.]) is accepted.")
-        submitted = st.form_submit_button("Inspect", type="primary")
-    if submitted and raw.strip():
-        res = analyse([raw], bundle, threshold, intel)[0]
-        if res["verdict"] == "error":
-            st.error(f"Could not analyse this input: {res.get('error', 'invalid URL')}")
+    ui.page_header("Test a URL", "Paste one URL, or pick a sample. It is analysed as text only and is never "
+                   "opened, fetched or rendered. Defanged input (hxxp, [.]) is accepted.", "URL inspector")
+    st.pills("Samples (text only, never opened)", list(PRESETS), key="preset", on_change=_use_preset,
+             help="Demo inputs. They are scored like any other URL string.")
+    with st.form("inspect", border=True):
+        st.text_input("URL to inspect", key="url_input",
+                      placeholder="hxxp://paypal.com.secure-login[.]xyz/verify",
+                      help="The URL is privacy-stripped before it is shown, logged or exported.")
+        submitted = st.form_submit_button("Analyze URL", type="primary", icon=":material/search:")
+    if submitted and st.session_state.get("url_input", "").strip():
+        st.session_state["run_url"] = st.session_state["url_input"].strip()
+    if st.session_state.get("run_url"):
+        _run_inspection(st.session_state.pop("run_url"))
+    entry = st.session_state.get("inspect_entry")
+    if not entry:
+        st.caption("Results appear here: final verdict, ML score, threat-feed evidence and the full score "
+                   "calculation.")
+        return
+    res = entry["res"]
+    if res["verdict"] == "error":
+        st.error(f"Could not analyse this input: {res.get('error', 'invalid URL')}", icon=":material/error:")
+        return
+    render_result(entry)
+
+
+def render_result(entry: dict) -> None:
+    res, bd, rules, feats = entry["res"], entry["bd"], entry["rules"], entry["features"]
+    thr, intel_on = entry["threshold"], entry["intel_on"]
+    p = res["phishing_probability"]
+    ml_v = res["ml_verdict"]
+    ui.verdict_banner(res["verdict"], res.get("verdict_source"), res["defanged_url"],
+                      f"ML probability {p:.1%} against a threshold of {thr:.0%}. "
+                      + (res.get("intel_reason") or ("No threat-feed match." if intel_on
+                                                     else "Threat feeds not used (ML only mode).")))
+    # Kept as plain text so screen readers and automated tests get the verdict too.
+    st.caption(f"Verdict: {verdict_text(res['verdict'])}. Decided by {source_text(res.get('verdict_source'))}.")
+
+    ui.section("Score separation")
+    matches = res.get("intel_matches") or []
+    if not intel_on:
+        feed_value, feed_tone = ui.badge("Not used", "stale", "minus"), "stale"
+        feed_body = "<p class='sg-card-note'>Scoring mode is ML only. Switch to Hybrid in the sidebar.</p>"
+    elif matches:
+        feed_tone = "feed"
+        feed_value = ui.badge(f"{len(matches)} match{'es' if len(matches) > 1 else ''}", "feed", "feed")
+        feed_body = "<ul class='sg-list' style='margin-top:8px'>" + "".join(
+            f"<li><span style='color:var(--sg-status-feed)'>{ui.icon('feed', 14)}</span><span>"
+            f"{ui.esc(m['feed'])}: {ui.esc(m['match'].replace('_', ' '))} match ({ui.esc(m['kind'])} list)"
+            f"</span></li>" for m in matches) + "</ul>"
+    else:
+        feed_value, feed_tone = ui.badge("No match", "benign", "check"), "accent"
+        feed_body = f"<p class='sg-card-note'>Checked {len(loaded_feeds)} enabled feed(s) offline.</p>"
+    v = ui.VERDICT[res["verdict"]]
+    ui.score_cards([
+        {"step": "1", "label": "ML model score (P_ML)", "tone": "phishing" if ml_v == "phishing" else "benign",
+         "value_html": f"<span style='font-variant-numeric:tabular-nums'>{p:.1%}</span>",
+         "body_html": ui.meter(p, thr, "phishing" if ml_v == "phishing" else "benign")
+         + f"<p class='sg-card-note'>{ui.esc(sch['model_name'])} on {ui.esc(sch['scope'])} features says "
+           f"<strong>{ui.esc(ui.VERDICT[ml_v]['label'])}</strong>.</p>"},
+        {"step": "2", "label": "Threat-feed intelligence", "tone": feed_tone, "value_html": feed_value,
+         "body_html": feed_body},
+        {"step": "3", "label": "Final decision (hybrid policy)", "tone": v["tone"],
+         "value_html": ui.verdict_badge(res["verdict"]),
+         "body_html": f"<p class='sg-card-note'>{ui.esc(res.get('intel_reason') or 'No feed evidence, so the ML verdict stands.')}"
+                      f" The policy is rule-based (feed evidence first, then the ML score); it does not "
+                      f"average the two into one number.</p>"},
+    ])
+
+    c1, c2 = st.columns([1.35, 1], gap="large")
+    with c1:
+        ui.section("Lexical and host signals")
+        fired = {r["feature"] for r in rules}
+        f = feats
+        ui.signal_tiles([
+            {"name": "URL length", "value": f"{f['url_length']} chars", "hit": "url_length" in fired},
+            {"name": "Host length", "value": f"{f['hostname_length']} chars", "hit": "hostname_length" in fired},
+            {"name": "Subdomains", "value": f["subdomain_count"], "hit": "subdomain_count" in fired},
+            {"name": "Host entropy", "value": f"{f['hostname_entropy']:.2f} bits", "hit": "hostname_entropy" in fired},
+            {"name": "'@' or user-info", "value": "yes" if f["count_at"] or f["has_userinfo"] else "no",
+             "hit": bool(f["count_at"] or f["has_userinfo"])},
+            {"name": "IP address host", "value": "yes" if f["has_ipv4"] or f["has_ipv6"] else "no",
+             "hit": bool(f["has_ipv4"] or f["has_ipv6"])},
+            {"name": "Punycode (xn--)", "value": "yes" if f["has_punycode"] else "no", "hit": bool(f["has_punycode"])},
+            {"name": "URL shortener", "value": "yes" if f["is_shortener"] else "no", "hit": bool(f["is_shortener"])},
+            {"name": "Redirect '//' in path", "value": "yes" if f["double_slash_in_path"] else "no",
+             "hit": bool(f["double_slash_in_path"])},
+            {"name": "Risky TLD", "value": "yes" if f["risky_tld"] else "no", "hit": bool(f["risky_tld"])},
+            {"name": "Lure words", "value": f["suspicious_keyword_count"], "hit": "suspicious_keyword_count" in fired},
+            {"name": "Brand in wrong domain", "value": "yes" if f["brand_impersonation"] else "no",
+             "hit": bool(f["brand_impersonation"])},
+        ])
+        st.caption("Computed from the full URL for context. Highlighted tiles are signals that a rule fired on. "
+                   f"The deployed model itself uses {len(bundle.features)} {sch['scope']}-scope features.")
+    with c2:
+        ui.section("Rule-based indicators")
+        sev = {"high": ("phishing", "x-octagon"), "medium": ("review", "alert"), "low": ("stale", "dot")}
+        if rules:
+            ui.item_list([(sev[r["severity"]][0], sev[r["severity"]][1], f"{r['severity'].upper()}: {r['message']}")
+                          for r in rules])
         else:
-            log_scans(DB_PATH, [res], batch_id=new_batch_id(), mode="single",
-                      model_name=sch["model_name"], model_scope=sch["scope"])
-            st.markdown("**Privacy-stripped URL (defanged)**")
-            st.code(res["defanged_url"], language=None)
-            notes = []
-            if res["removed_tracking"]:
-                notes.append("removed tracking: " + ", ".join(res["removed_tracking"]))
-            if res["redacted_params"]:
-                notes.append("redacted values of: " + ", ".join(res["redacted_params"]))
-            if res["redacted_path_segments"]:
-                notes.append(f"redacted {res['redacted_path_segments']} path segment(s)")
-            if res["removed_userinfo"]:
-                notes.append("removed user-info (user:pass@)")
-            if res["removed_fragment"]:
-                notes.append("removed #fragment")
-            st.caption("Privacy Guard: " + ("; ".join(notes) if notes else "nothing sensitive found"))
+            st.caption("No rule-based indicator fired.")
+        ui.section("Privacy Guard")
+        acts = privacy_actions(res)
+        ui.item_list([("accent", "lock", a) for a in acts] or [("benign", "check", "Nothing sensitive found.")])
+        st.caption("Only the privacy-stripped URL is shown, logged and exported.")
+        if use_lookup:
+            ui.section("Host lookup (context only)")
+            info = get_lookup().lookup(res["root_domain"])
+            fmt = {-1: "unknown", 0: "no", 1: "yes"}
+            age = info["domain_age_days"]
+            ui.key_values([("Domain age", "unknown" if age < 0 else f"{age:,} days"),
+                           ("Resolves (A/AAAA)", fmt[info["dns_a_record"]]),
+                           ("Mail server (MX)", fmt[info["dns_mx_record"]])])
 
-            c1, c2 = st.columns([1, 1.3])
-            with c1:
-                p = res["phishing_probability"]
-                ml_txt = f"ML score {p:.1%}, threshold {threshold:.0%}"
-                if res["verdict"] == "phishing":
-                    src = "threat feed" if res["verdict_source"] == "feed" else "ML model"
-                    st.error(f"Verdict: PHISHING (by {src}; {ml_txt})")
-                elif res["verdict"] == "review":
-                    st.warning(f"Verdict: NEEDS REVIEW ({ml_txt})")
-                else:
-                    st.success(f"Verdict: BENIGN ({ml_txt})")
-                if res.get("intel_reason"):
-                    st.caption("Threat intel: " + res["intel_reason"])
-                elif intel is not None:
-                    st.caption("Threat intel: no match in the enabled feeds.")
-                st.plotly_chart(gauge(p, threshold), width="stretch")
-                st.markdown(f"**Root domain:** `{res['root_domain']}`")
-                st.markdown("**Analyst pivots** (root domain only)")
-                for label, link in pivot_links(res["root_domain"]).items():
-                    st.link_button(label, link)
-            bd = bundle.breakdown(raw.strip())
-            with c2:
-                st.markdown("**Top contributing factors (model)**")
-                top = [r for r in bd["contributions"] if abs(r["contribution"]) >= 0.01][:6]
-                if top:
-                    df = pd.DataFrame(top)
-                    df["effect"] = df["contribution"].map(
-                        lambda v: "towards phishing" if v > 0 else "towards benign")
-                    unit = "log-odds" if bd["exact"] else "pts"
-                    df["contribution"] = df["contribution"].map(
-                        lambda v: f"{v:+.3f}" if bd["exact"] else f"{v * 100:+.1f}")
-                    df["what it measures"] = df["feature"].map(FEATURE_DESC)
-                    st.dataframe(df[["feature", "value", "typical_legit_value", "contribution", "effect",
-                                     "what it measures"]].rename(columns={"contribution": f"contribution ({unit})"}),
-                                 hide_index=True, width="stretch")
-                    st.caption(f"Method: {bd['method']}. The full calculation is below.")
-                else:
-                    st.caption("No feature moves the score noticeably.")
-                st.markdown("**Rule-based indicators**")
-                rf = risk_factors(raw.strip())
-                if rf:
-                    for r in rf:
-                        st.markdown(f"- **[{SEVERITY_LABEL[r['severity']]}]** {r['message']}")
-                else:
-                    st.caption("No rule-based indicator fired.")
-                if use_lookup:
-                    st.markdown("**Host lookup (context only)**")
-                    info = get_lookup().lookup(res["root_domain"])
-                    fmt = {-1: "unknown", 0: "no", 1: "yes"}
-                    age = info["domain_age_days"]
-                    st.markdown(f"- Domain age: {'unknown' if age < 0 else f'{age:,} days'}\n"
-                                f"- Resolves (A/AAAA): {fmt[info['dns_a_record']]}\n"
-                                f"- Mail server (MX): {fmt[info['dns_mx_record']]}")
+    render_calculation(res, bd, thr, intel_on, rules)
 
-            render_calculation(res, bd, threshold, intel is not None)
+
+def waterfall(bd: dict, top: int = 10) -> go.Figure:
+    rows = bd["contributions"]
+    head, rest = rows[:top], rows[top:]
+    names = ["base value (average URL)"] + [r["feature"] for r in head]
+    vals = [bd["base_value"]] + [r["contribution"] for r in head]
+    if rest:
+        names.append(f"{len(rest)} other features")
+        vals.append(sum(r["contribution"] for r in rest))
+    names.append("final score (log-odds)")
+    vals.append(0)
+    ink = ch.INK[ch.mode()]
+    fig = go.Figure(go.Waterfall(
+        orientation="h", y=names, x=vals, measure=["absolute"] + ["relative"] * (len(names) - 2) + ["total"],
+        text=[f"{v:+.3f}" for v in vals[:-1]] + [f"{bd['margin']:+.3f}"], textposition="outside",
+        textfont=dict(color=ink["text"]),
+        increasing={"marker": {"color": ch.CATEGORICAL[ch.mode()][7]}},     # red: towards phishing
+        decreasing={"marker": {"color": ch.CATEGORICAL[ch.mode()][0]}},     # blue: towards benign
+        totals={"marker": {"color": ink["muted"]}}, connector={"line": {"color": ink["axis"], "width": 1}},
+        cliponaxis=False, hovertemplate="%{y}: %{x:+.3f}<extra></extra>"))
+    ch.style(fig, height=70 + 30 * len(names), x_title="log-odds of phishing (red = towards phishing, "
+             "blue = towards benign)", legend=False)
+    fig.update_yaxes(autorange="reversed")
+    return fig
+
+
+def render_calculation(res: dict, bd: dict, threshold: float, intel_on: bool, rules: list[dict]) -> None:
+    st.markdown("### How this score was calculated")
+    t1, t2, t3, t4 = st.tabs(["Score breakdown", "Feature vector", "URL structure", "Pivots and export"])
+    with t1:
+        if bd["exact"]:
+            s_sum = sum(r["contribution"] for r in bd["contributions"])
+            ch.show(waterfall(bd), key="waterfall")
+            st.markdown(
+                f"The model starts from its average log-odds **{bd['base_value']:+.3f}**. Each feature adds "
+                f"or subtracts its contribution, giving **{bd['base_value']:+.3f} {s_sum:+.3f} = "
+                f"{bd['margin']:+.3f}** log-odds. The sigmoid turns that into the probability:")
+            st.latex(r"P_{\mathrm{ML}} = \frac{1}{1 + e^{-(%.3f)}} = %.4f" % (bd["margin"], sigmoid(bd["margin"])))
+            st.caption(f"Method: {bd['method']}. These contributions are exact: they add up to the score.")
+        else:
+            top = pd.DataFrame(bd["contributions"])
+            st.dataframe(top[["feature", "value", "contribution"]], hide_index=True)
+            st.caption(f"Method: {bd['method']}. Exact decomposition is available for XGBoost and "
+                       "Logistic Regression only, so these values are approximate.")
+        ml = "Phishing" if res["phishing_probability"] >= threshold else "Benign"
+        intel_line = res.get("intel_reason") or ("no match in the enabled feeds" if intel_on
+                                                 else "feeds not used (ML only mode)")
+        st.markdown(
+            f"**Decision.** ML: {res['phishing_probability']:.4f} {'≥' if ml == 'Phishing' else '<'} threshold "
+            f"{threshold:.2f}, so the ML verdict is {ml}. Threat intel: {intel_line}. Final verdict: "
+            f"**{verdict_text(res['verdict'])}**, decided by {source_text(res.get('verdict_source'))}.")
+    with t2:
+        fv = pd.DataFrame(bd["contributions"])[["feature", "value", "typical_legit_value", "contribution"]]
+        fv["definition"] = fv["feature"].map(lambda f: FORMULAS.get(f, FEATURE_DESC.get(f, "")))
+        st.dataframe(fv, hide_index=True, height=420, column_config={
+            "feature": st.column_config.TextColumn("Feature"),
+            "value": st.column_config.NumberColumn("Value", format="%.3f"),
+            "typical_legit_value": st.column_config.NumberColumn("Typical legitimate", format="%.3f",
+                                                                 help="Median over legitimate training URLs"),
+            "contribution": st.column_config.NumberColumn(
+                "Contribution" + (" (log-odds)" if bd["exact"] else " (approx.)"), format="%+.4f"),
+            "definition": st.column_config.TextColumn("Definition", width="large")})
+        st.caption(f"{len(bd['contributions'])} model features ({bd['scope']} scope), sorted by absolute "
+                   "contribution.")
+    with t3:
+        st.dataframe(pd.DataFrame(url_structure(res["safe_url"])), hide_index=True,
+                     column_config={"part": "Part", "value": st.column_config.TextColumn("Value (defanged)",
+                                                                                         width="large")})
+    with t4:
+        st.markdown("**Defanged indicator** (copy button on the right)")
+        st.code(res["defanged_url"], language=None)
+        st.markdown("**Analyst pivots.** These open an external site and send only the root domain "
+                    f"`{defang(res['root_domain'])}`, never the full URL.")
+        cols = st.columns(len(pivot_links(res["root_domain"])) or 1)
+        for c, (label, link) in zip(cols, pivot_links(res["root_domain"]).items()):
+            c.link_button(label, link, icon=":material/open_in_new:")
+        md = analysis_report_md(res, bd, threshold, rules)
+        d1, d2 = st.columns(2)
+        d1.download_button("Analysis report (Markdown)", md, on_click="ignore", icon=":material/description:",
+                           file_name=f"url_analysis_{res['root_domain'] or 'url'}.md", mime="text/markdown")
+        d2.download_button("Analysis data (JSON)",
+                           json.dumps({"input": {k: res[k] for k in ("safe_url", "defanged_url", "root_domain")},
+                                       "breakdown": bd, "verdict": res["verdict"],
+                                       "verdict_source": res.get("verdict_source"),
+                                       "intel_reason": res.get("intel_reason")}, indent=2, default=float),
+                           on_click="ignore", icon=":material/data_object:",
+                           file_name=f"url_analysis_{res['root_domain'] or 'url'}.json", mime="application/json")
+
 
 # ================================================================ page: batch
+SAMPLE_CSV = pd.DataFrame({
+    "url": [PRESETS[k] for k in PRESETS] + ["https://www.github.com/", "https://docs.python.org/3/"],
+    "label": [0, 1, 1, 1, 1, 1, 0, 0],
+}).to_csv(index=False)
+
+
+def results_table(df: pd.DataFrame, key: str | None = None, selectable: bool = False):
+    show = pd.DataFrame({
+        "URL (defanged)": df["defanged_url"],
+        "Root domain": df["root_domain"].map(lambda d: defang(d) if d else ""),
+        "Verdict": df["verdict"].map(lambda v: ui.VERDICT.get(v, ui.VERDICT["error"])["label"]),
+        "Decided by": df.get("verdict_source", pd.Series([""] * len(df))).map(
+            lambda v: source_text(v) if isinstance(v, str) and v else ""),
+        "ML probability": df["phishing_probability"],
+        "Feed evidence": df.get("intel_reason", pd.Series([""] * len(df))).fillna(""),
+    })
+    cfg = {"ML probability": st.column_config.ProgressColumn("ML probability", min_value=0.0, max_value=1.0,
+                                                            format="percent"),
+           "URL (defanged)": st.column_config.TextColumn(width="large")}
+    if selectable:
+        return st.dataframe(show, hide_index=True, column_config=cfg, key=key, on_select="rerun",
+                            selection_mode="single-row")
+    return st.dataframe(show, hide_index=True, column_config=cfg, key=key)
+
+
 def page_batch():
-    st.title("📄 Batch Scanner & SOC Export")
-    st.caption(f"Upload a CSV with a column named `url` (otherwise the first column is used). "
-               f"Up to {MAX_BATCH_ROWS:,} rows. Only privacy-stripped URLs are logged. Add a `label` "
-               f"column (1/phishing or 0/legitimate) to grade the model on your own test list.")
-    up = st.file_uploader("CSV file", type=["csv"])
+    ui.page_header("Batch Scanner", f"Upload a CSV with a column named url (otherwise the first column is used), "
+                   f"up to {MAX_BATCH_ROWS:,} rows. Add a label column (1/phishing or 0/legitimate) to grade "
+                   "the model on your own list.", "Bulk triage and SOC export")
+    c1, c2 = st.columns([3, 1], vertical_alignment="bottom")
+    up = c1.file_uploader("CSV file", type=["csv"])
+    c2.download_button("Sample CSV", SAMPLE_CSV, file_name="sample_urls.csv", mime="text/csv",
+                       on_click="ignore", icon=":material/download:", help="Defanged demo URLs with labels.")
     if up is not None:
         try:
             df_in = pd.read_csv(up, dtype=str, keep_default_na=False)
@@ -439,99 +564,288 @@ def page_batch():
             pairs = [(u, (df_in[lab_col].iloc[i] if lab_col else None))
                      for i, u in enumerate(df_in[col].tolist()) if str(u).strip()]
             if len(pairs) > MAX_BATCH_ROWS:
-                st.warning(f"{len(pairs):,} rows found; only the first {MAX_BATCH_ROWS:,} are scanned.")
+                st.warning(f"{len(pairs):,} rows found. Only the first {MAX_BATCH_ROWS:,} are scanned.")
                 pairs = pairs[:MAX_BATCH_ROWS]
             urls = [u for u, _ in pairs]
             labels = [parse_label(lbl) for _, lbl in pairs] if lab_col else None
-            st.write(f"Column **{col}**: {len(urls):,} URLs" +
-                     (f"; labels from **{lab_col}**" if lab_col else ""))
-            if st.button("Run batch scan", type="primary"):
+            st.caption(f"Column {col}: {len(urls):,} URLs" + (f". Labels from {lab_col}." if lab_col else "."))
+            if st.button("Run batch scan", type="primary", icon=":material/play_arrow:"):
                 with st.spinner("Scoring URLs..."):
                     results = analyse(urls, bundle, threshold, intel)
                 batch_id = new_batch_id()
                 log_scans(DB_PATH, results, batch_id=batch_id, mode="batch",
                           model_name=sch["model_name"], model_scope=sch["scope"])
                 st.session_state["batch"] = {"id": batch_id, "results": results, "labels": labels}
-    if "batch" in st.session_state:
-        b = st.session_state["batch"]
-        res_df = pd.DataFrame(b["results"])
-        n_ph = int((res_df["verdict"] == "phishing").sum())
-        m1, m2, m3, m4, m5 = st.columns(5)
-        m1.metric("Scanned", f"{len(res_df):,}")
-        m2.metric("Phishing", f"{n_ph:,}")
-        m3.metric("Needs review", f"{int((res_df['verdict'] == 'review').sum()):,}")
-        m4.metric("Benign", f"{int((res_df['verdict'] == 'benign').sum()):,}")
-        m5.metric("Errors", f"{int((res_df['verdict'] == 'error').sum()):,}")
-        for col in ("verdict_source", "intel_reason"):
-            if col not in res_df:
-                res_df[col] = ""
-        show = res_df[["defanged_url", "root_domain", "verdict", "verdict_source",
-                       "phishing_probability", "intel_reason"]]
-        st.dataframe(show.sort_values("phishing_probability", ascending=False, na_position="last"),
-                     hide_index=True, width="stretch")
-        if b.get("labels"):
-            grade_batch(res_df, b["labels"])
-        report = build_ioc_report(b["results"], batch_id=b["id"], model_name=sch["model_name"],
-                                  model_scope=sch["scope"], threshold=threshold)
-        d1, d2 = st.columns(2)
-        d1.download_button("Download IOC report (JSON)", ioc_json(report),
-                           file_name=f"ioc_report_{b['id']}.json", mime="application/json")
-        d2.download_button("Download results (CSV)", show.to_csv(index=False),
-                           file_name=f"scan_results_{b['id']}.csv", mime="text/csv")
-    with st.expander("Audit log (latest 200 scans, audit_logs.db)"):
-        st.dataframe(recent_scans(DB_PATH), hide_index=True, width="stretch")
+    if "batch" not in st.session_state:
+        return
+    b = st.session_state["batch"]
+    res_df = pd.DataFrame(b["results"])
+    for col in ("verdict_source", "intel_reason", "ml_verdict"):
+        if col not in res_df:
+            res_df[col] = None
+    n = lambda v: int((res_df["verdict"] == v).sum())  # noqa: E731
+    ui.section(f"Batch {b['id']}")
+    ui.kpi_tiles([{"label": "Scanned", "value": f"{len(res_df):,}"},
+                  {"label": "Phishing", "value": f"{n('phishing'):,}", "tone": "phishing"},
+                  {"label": "Suspicious", "value": f"{n('review'):,}", "tone": "review"},
+                  {"label": "Benign", "value": f"{n('benign'):,}", "tone": "benign"},
+                  {"label": "Invalid", "value": f"{n('error'):,}", "tone": "stale"}])
+    results_table(res_df.sort_values("phishing_probability", ascending=False, na_position="last"))
+    if b.get("labels"):
+        ui.section("Grading against your labels")
+        rows = grade_rows(res_df, b["labels"])
+        if rows:
+            st.dataframe(pd.DataFrame(rows), hide_index=True, column_config={
+                c: st.column_config.NumberColumn(format="%.3f")
+                for c in ("accuracy", "precision", "recall", "F1", "false-alarm rate")})
+            st.caption("Recall = phishing caught / all phishing. False-alarm rate = legitimate flagged / all "
+                       "legitimate. Rows with errors or unreadable labels are left out.")
+        else:
+            st.info("No usable labels found (use 1/0 or phishing/legitimate).")
+    report = build_ioc_report(b["results"], batch_id=b["id"], model_name=sch["model_name"],
+                              model_scope=sch["scope"], threshold=threshold)
+    d1, d2, _ = st.columns([1, 1, 2])
+    d1.download_button("IOC report (JSON)", ioc_json(report), file_name=f"ioc_report_{b['id']}.json",
+                       mime="application/json", on_click="ignore", icon=":material/data_object:")
+    export = res_df[["defanged_url", "root_domain", "verdict", "verdict_source", "phishing_probability",
+                     "intel_reason"]]
+    d2.download_button("Results (CSV)", export.to_csv(index=False), file_name=f"scan_results_{b['id']}.csv",
+                       mime="text/csv", on_click="ignore", icon=":material/table:")
+
+
+# ================================================================ page: history
+def page_history():
+    ui.page_header("Scan History", "Every scan in the local audit log (audit_logs.db). Only privacy-stripped "
+                   "URLs are stored. Filter, inspect a row, copy its defanged indicator or export.", "Audit trail")
+    scans = all_scans(DB_PATH)
+    if scans.empty:
+        st.info("No scans logged yet. Use Test a URL or Batch Scanner.")
+        return
+    scans["verdict_source"] = scans["verdict_source"].fillna("ml")
+    scans["date"] = pd.to_datetime(scans["ts_utc"]).dt.date
+    f1, f2, f3, f4 = st.columns([1.3, 1.3, 1, 1.4])
+    verdicts = f1.multiselect("Verdict", ["phishing", "review", "benign", "error"],
+                              format_func=lambda v: ui.VERDICT[v]["label"], placeholder="All verdicts")
+    sources = f2.multiselect("Decided by", ["ml", "feed", "ml+feed"], format_func=source_text,
+                             placeholder="All sources")
+    modes = f3.multiselect("Mode", ["single", "batch"], placeholder="Both")
+    term = f4.text_input("Domain contains", placeholder="e.g. paypal")
+    lo, hi = scans["date"].min(), scans["date"].max()
+    dates = st.date_input("Date range (UTC)", (lo, hi), min_value=lo, max_value=hi)
+    view = scans
+    if verdicts:
+        view = view[view["verdict"].isin(verdicts)]
+    if sources:
+        view = view[view["verdict_source"].isin(sources)]
+    if modes:
+        view = view[view["mode"].isin(modes)]
+    if term.strip():
+        view = view[view["root_domain"].fillna("").str.contains(term.strip().lower(), regex=False)]
+    if isinstance(dates, tuple) and len(dates) == 2:
+        view = view[(view["date"] >= dates[0]) & (view["date"] <= dates[1])]
+    view = view.iloc[::-1].reset_index(drop=True)
+    view = view.assign(defanged_url=view["safe_url"].map(lambda u: defang(u) if u != "(invalid input)" else u))
+    st.caption(f"{len(view):,} of {len(scans):,} scans match. Select a row to inspect it.")
+    table = pd.DataFrame({
+        "Time (UTC)": view["ts_utc"].str.replace("T", " ").str.rstrip("Z"), "URL (defanged)": view["defanged_url"],
+        "Verdict": view["verdict"].map(lambda v: ui.VERDICT.get(v, ui.VERDICT["error"])["label"]),
+        "Decided by": view["verdict_source"].map(source_text), "ML probability": view["phishing_probability"],
+        "Mode": view["mode"], "Batch": view["batch_id"]})
+    event = st.dataframe(table, hide_index=True, key="history_table", on_select="rerun",
+                         selection_mode="single-row", height=380, column_config={
+                             "ML probability": st.column_config.ProgressColumn(min_value=0.0, max_value=1.0,
+                                                                              format="percent"),
+                             "URL (defanged)": st.column_config.TextColumn(width="large")})
+    rows = event.selection.rows if hasattr(event, "selection") else []
+    if rows:
+        r = view.iloc[rows[0]]
+        ui.section("Selected scan")
+        ui.render(f'<div style="margin-bottom:8px">{ui.verdict_badge(r["verdict"])} '
+                  f'{ui.badge(source_text(r["verdict_source"]), "accent", "dot")}</div>')
+        st.code(r["defanged_url"], language=None)
+        ui.key_values([("Root domain", defang(r["root_domain"] or "")), ("Time (UTC)", r["ts_utc"]),
+                       ("ML probability", "n/a" if pd.isna(r["phishing_probability"])
+                        else f"{r['phishing_probability']:.4f}"),
+                       ("Model", f"{r['model_name']}"), ("Batch", r["batch_id"])])
+    out = view[["ts_utc", "batch_id", "mode", "defanged_url", "root_domain", "verdict", "verdict_source",
+                "phishing_probability", "model_name"]]
+    d1, d2, _ = st.columns([1, 1, 2])
+    d1.download_button("Export filtered (CSV)", out.to_csv(index=False), file_name="scan_history.csv",
+                       mime="text/csv", on_click="ignore", icon=":material/table:")
+    summary = {"report_type": "scan-history-export", "generated_utc": now_utc(),
+               "filters": {"verdict": verdicts, "source": sources, "mode": modes, "domain_contains": term},
+               "count": int(len(out)), "verdicts": out["verdict"].value_counts().to_dict(),
+               "scans": json.loads(out.to_json(orient="records"))}
+    d2.download_button("Export filtered (JSON)", json.dumps(summary, indent=2), file_name="scan_history.json",
+                       mime="application/json", on_click="ignore", icon=":material/data_object:")
+
 
 # ================================================================ page: evaluation
+def _mean(v) -> float:
+    try:
+        return float(str(v).split("±")[0])
+    except ValueError:
+        return float("nan")
+
+
 def page_evaluation():
-    st.title("📈 Model Evaluation")
+    ui.page_header("Model Evaluation", "Five models compared on the same domain-grouped split. All numbers "
+                   "are read from outputs/reports, produced by train_eval.py.", "Comparative analysis")
     scopes = [s for s in ("host", "full") if (REPORTS / f"benchmark_{s}.csv").exists()]
     if not scopes:
         st.info("No benchmark found. Run `python train_eval.py`.")
-    else:
-        scope = st.radio("Feature scope", scopes, horizontal=True,
-                         format_func=lambda s: {"host": "Host-name features (deployed)",
-                                                "full": "Full-URL features"}[s])
-        st.markdown("#### Benchmark table")
-        st.dataframe(pd.read_csv(REPORTS / f"benchmark_{scope}.csv"), hide_index=True, width="stretch")
-        ext = REPORTS / f"external_validation_{scope}.csv"
-        if ext.exists():
-            st.markdown("#### External validation (domains unseen in training)")
-            st.dataframe(pd.read_csv(ext), hide_index=True, width="stretch")
-        layout = [[("roc_curves", "Combined ROC curves"),
-                   ("metric_comparison", "Recall vs F1 vs ROC-AUC")],
-                  [("confusion_matrices", "Confusion matrices")],      # wide figure: full row
-                  [("feature_importance", "Top 15 features (permutation importance)"),
-                   ("cv_recall_folds", "Recall per cross-validation fold")]]
-        for row in layout:
-            cols = st.columns(len(row))
-            for c, (stem, cap) in zip(cols, row):
-                f = CHARTS / f"{stem}_{scope}.png"
-                if f.exists():
-                    c.image(str(f), caption=f"{cap} ({f.name}, 300 DPI)")
-        sc = CHARTS / "scope_comparison.png"
-        if sc.exists():
-            st.image(str(sc), caption="Host vs full-URL features (scope_comparison.png)")
-        hyp = REPORTS / "hypothesis_tests.md"
-        if hyp.exists():
-            with st.expander("Hypothesis tests", expanded=True):
-                st.markdown(hyp.read_text(encoding="utf-8"))
-        dr = ROOT / "data" / "processed" / "data_report.json"
-        if not dr.exists():                       # copy kept with the committed outputs
-            dr = REPORTS / "data_report.json"
-        if dr.exists():
-            with st.expander("Data cleaning, leakage and shortcut audit"):
-                st.json(json.loads(dr.read_text(encoding="utf-8")))
-    st.divider()
+        live_test_section()
+        return
+    scope = st.segmented_control("Feature scope", scopes, default=scopes[0], key="eval_scope",
+                                 format_func=lambda s: {"host": "Host-name features (deployed)",
+                                                        "full": "Full-URL features (shortcut check)"}[s]) or scopes[0]
+    if scope == "full":
+        st.warning("Full-URL scores are inflated by a dataset shortcut (all legitimate PhiUSIIL URLs are "
+                   "https://www.<domain>). The host-feature results are the headline.", icon=":material/info:")
+    raw = pd.read_csv(REPORTS / f"benchmark_{scope}.csv")
+    df = pd.DataFrame({"Model": raw["Model"]})
+    for c in raw.columns[1:]:
+        df[c] = raw[c].map(_mean)
+    best = lambda c, low=False: df.loc[(df[c].idxmin() if low else df[c].idxmax()), "Model"]  # noqa: E731
+    lat = "Latency ms/URL (single, end-to-end)"
+    ui.kpi_tiles([
+        {"label": "Best test recall", "value": f"{df['Test Recall'].max():.3f}", "note": best("Test Recall"),
+         "tone": "accent"},
+        {"label": "Best test F1", "value": f"{df['Test F1'].max():.3f}", "note": best("Test F1"), "tone": "accent"},
+        {"label": "Best test ROC-AUC", "value": f"{df['Test ROC-AUC'].max():.3f}", "note": best("Test ROC-AUC"),
+         "tone": "accent"},
+        {"label": "Fastest single URL", "value": f"{df[lat].min():.2f} ms", "note": best(lat, low=True),
+         "tone": "accent"},
+        {"label": "Deployed (highest CV F2)", "value": sch["model_name"], "note": f"{sch['scope']} scope"}])
+
+    ui.section("Side-by-side comparison")
+    pct = lambda name: st.column_config.ProgressColumn(name, min_value=0.0, max_value=1.0, format="%.3f")  # noqa: E731
+    cols = ["Model", "Test Accuracy", "Test Precision", "Test Recall", "Test F1", "Test ROC-AUC", "CV Recall",
+            "CV F2", lat, "Latency ms/URL (batch, model only)"]
+    st.dataframe(df[cols], hide_index=True, column_config={
+        **{c: pct(c.replace("Test ", "")) for c in cols[1:6]}, "CV Recall": pct("CV recall (mean)"),
+        "CV F2": pct("CV F2"), lat: st.column_config.NumberColumn("ms/URL single", format="%.2f"),
+        "Latency ms/URL (batch, model only)": st.column_config.NumberColumn("ms/URL batch", format="%.4f")})
+    st.caption("CV values are means over 5 domain-grouped folds (the CSV keeps the ± standard deviation). Test "
+               "values come from the untouched hold-out set. Latency was measured on the training machine.")
+
+    c1, c2 = st.columns(2, gap="large")
+    with c1:
+        st.markdown("**Test metrics by model**")
+        fig = go.Figure()
+        for i, m in enumerate(["Test Recall", "Test F1", "Test ROC-AUC"]):
+            fig.add_scatter(x=df[m], y=df["Model"], mode="markers", name=m.replace("Test ", ""),
+                            marker=dict(size=12, color=ch.series(i), line=dict(width=2, color=ch.INK[ch.mode()]["surface"])),
+                            hovertemplate="%{y}: %{x:.3f}<extra>" + m + "</extra>")
+        ch.style(fig, 300, x_title="score on hold-out test set")
+        ch.show(fig, key="dot_metrics")
+        st.caption("Dot plot, because the models differ by a few hundredths. The axis is zoomed to the data.")
+    with c2:
+        st.markdown("**Prediction time per URL (single, end-to-end)**")
+        fig = go.Figure(go.Bar(x=df[lat], y=df["Model"], orientation="h",
+                               marker_color=[ch.model_color(m) for m in df["Model"]],
+                               text=[f"{v:.2f} ms" for v in df[lat]], textposition="outside", cliponaxis=False,
+                               hovertemplate="%{y}: %{x:.2f} ms<extra></extra>"))
+        ch.style(fig, 300, x_title="milliseconds", legend=False)
+        fig.update_yaxes(autorange="reversed")
+        ch.show(fig, key="latency")
+        st.caption("Random Forest's single-URL time is inflated by its n_jobs=-1 setting.")
+
+    fi = REPORTS / f"feature_importance_{scope}.csv"
+    if fi.exists():
+        st.markdown("**Top 15 features (permutation importance, deployed model)**")
+        imp = pd.read_csv(fi).head(15).iloc[::-1]
+        fig = go.Figure(go.Bar(x=imp["importance_mean"], y=imp["feature"], orientation="h",
+                               marker_color=ch.series(0),
+                               error_x=dict(type="data", array=imp["importance_std"], color=ch.INK[ch.mode()]["muted"]),
+                               hovertemplate="%{y}: %{x:.4f}<extra></extra>"))
+        ch.style(fig, 420, x_title="drop in score when the feature is shuffled", legend=False)
+        ch.show(fig, key="importance")
+
+    ui.section("Report figures (300 DPI, from train_eval.py)")
+    tabs = st.tabs(["ROC curves", "Confusion matrices", "Recall per CV fold", "Metric bars", "Host vs full URL"])
+    figs = [f"roc_curves_{scope}.png", f"confusion_matrices_{scope}.png", f"cv_recall_folds_{scope}.png",
+            f"metric_comparison_{scope}.png", "scope_comparison.png"]
+    for t, name in zip(tabs, figs):
+        with t:
+            f = CHARTS / name
+            if f.exists():
+                st.image(str(f), caption=name, width=820)
+            else:
+                st.caption(f"{name} not found.")
+    hyp = REPORTS / "hypothesis_tests.md"
+    if hyp.exists():
+        with st.expander("Hypothesis tests", icon=":material/functions:"):
+            st.markdown(hyp.read_text(encoding="utf-8"))
+    dr = ROOT / "data" / "processed" / "data_report.json"
+    if not dr.exists():                       # copy kept with the committed outputs
+        dr = REPORTS / "data_report.json"
+    if dr.exists():
+        with st.expander("Data cleaning, leakage and shortcut audit", icon=":material/fact_check:"):
+            st.json(json.loads(dr.read_text(encoding="utf-8")))
     live_test_section()
 
+
+def live_test_section():
+    ui.section("Live test against current feeds")
+    st.caption("Scores fresh phishing-feed URLs and popular-site home pages with the ML model only (feed "
+               "matching off, so the feed is not tested against itself). Domains used in training are "
+               "excluded when data/processed/train.csv is present.")
+    lt = REPORTS / "live_test.json"
+    if lt.exists():
+        rep = json.loads(lt.read_text(encoding="utf-8"))
+        ui.kpi_tiles([
+            {"label": "Recall on feed phishing", "value": f"{rep['recall_on_feed_phishing']:.1%}", "tone": "accent"},
+            {"label": "False alarms on popular sites", "value": f"{rep['false_positive_rate_on_popular']:.1%}",
+             "tone": "review"},
+            {"label": "Precision (1:1 mix)", "value": f"{rep['precision']:.1%}", "tone": "accent"},
+            {"label": "Last run (UTC)", "value": rep.get("generated_utc", "n/a")[:10],
+             "note": f"{rep.get('phishing_urls', '?')} + {rep.get('legit_homepages', '?')} URLs"}])
+    c1, c2 = st.columns([1, 3], vertical_alignment="bottom")
+    n_live = c1.number_input("URLs per class", 100, 10000, 1000, 100)
+    if c2.button("Run live test", icon=":material/play_arrow:"):
+        tr = ROOT / "data" / "processed" / "train.csv"
+        excl = set(pd.read_csv(tr, usecols=["group"])["group"]) if tr.exists() else set()
+        try:
+            with st.spinner("Scoring feed URLs..."):
+                rep = live_test(bundle, intel_store, int(n_live), int(n_live), excl)
+            lt.write_text(json.dumps(rep, indent=2), encoding="utf-8")
+            for c in rep["caveats"]:
+                st.caption("• " + c)
+            st.rerun()
+        except SystemExit as exc:
+            st.error(str(exc))
+
+
 # ================================================================ page: feeds
+def feed_state(f: dict, refresh_hours: int) -> tuple[str, str, str]:
+    """(label, tone, icon) for one feed's health."""
+    if not f["enabled"]:
+        return "Off", "stale", "minus"
+    if f["ok"] is None:
+        return "Not downloaded", "stale", "clock"
+    if not f["ok"]:
+        return "Update failed", "phishing", "x-octagon"
+    age = (pd.Timestamp.now(tz="UTC") - pd.Timestamp(f["last_update_utc"])).total_seconds() / 3600
+    if age > refresh_hours:
+        return f"Stale ({age:.0f} h old)", "review", "clock"
+    return "Healthy", "benign", "check"
+
+
 def page_feeds():
-    st.title("⚙️ Threat Feeds")
-    st.caption("Feeds are downloaded as list files and stored locally (intel/intel.db). "
-               "The URLs inside them are never opened. Check each provider's terms of use.")
-    st.markdown("#### Feeds")
-    st.caption("Switch a feed on or off here; the change is saved immediately. A switched-off "
-               "feed keeps its downloaded copy but is not used for matching or updates.")
+    ui.page_header("Threat Feeds", "Feeds are downloaded as list files and stored locally (intel/intel.db). The "
+                   "URLs inside them are never opened. Scoring mode and threshold are in the sidebar. Check each "
+                   "provider's terms of use.", "Threat intelligence")
+    status = intel_store.status()
+    cfg = {f.name: f for f in intel_store.feeds()}
+    states = [feed_state(f, cfg[f["feed"]].refresh_hours) for f in status]
+    ui.kpi_tiles([
+        {"label": "Feeds switched on", "value": f"{sum(f['enabled'] for f in status)} of {len(status)}"},
+        {"label": "Indicators loaded", "value": f"{sum(f['entries'] for f in status if f['enabled']):,}"},
+        {"label": "Healthy", "value": str(sum(s[0] == "Healthy" for s in states)), "tone": "benign"},
+        {"label": "Need attention", "value": str(sum(s[1] in ("review", "phishing") for s in states)),
+         "tone": "review"},
+        {"label": "Scoring mode", "value": mode, "tone": "accent"}])
 
     def _set_enabled(feed_name: str, key: str) -> None:
         feeds = intel_store.feeds()
@@ -540,160 +854,151 @@ def page_feeds():
                 f.enabled = bool(st.session_state[key])
         intel_store.save_feeds(feeds)
 
-    hdr = st.columns([1.1, 2.6, 1.1, 1.2, 2.2, 3.2])
-    for h, t in zip(hdr, ["Use", "Feed", "Kind", "Entries", "Last update (UTC)", "Status"]):
-        h.markdown(f"**{t}**")
-    for i, row in enumerate(intel_store.status()):
-        c = st.columns([1.1, 2.6, 1.1, 1.2, 2.2, 3.2])
-        key = f"feed_on_{i}_{row['feed']}_{int(bool(row['enabled']))}"
-        c[0].toggle("on", value=bool(row["enabled"]), key=key, label_visibility="collapsed",
-                    on_change=_set_enabled, args=(row["feed"], key))
-        c[1].write(row["feed"])
-        c[2].write(row["kind"])
-        c[3].write(f"{row['entries']:,}")
-        c[4].write(row["last_update_utc"] or "never")
-        if row["ok"] is None:
-            c[5].write("not downloaded yet")
-        elif row["ok"]:
-            c[5].write(f"OK ({row['source']})")
-        else:
-            c[5].write("Failed: " + (row["error"] or "")[:160])
+    ui.section("Sources")
+    st.caption("Switch a feed on or off. The change is saved immediately. A switched-off feed keeps its "
+               "downloaded copy but is not used for matching or updates.")
+    for i, (row, (label, tone, ic)) in enumerate(zip(status, states)):
+        with st.container(border=True):
+            c = st.columns([0.7, 3, 2, 1.4, 2], vertical_alignment="center")
+            key = f"feed_on_{i}_{row['feed']}_{int(bool(row['enabled']))}"
+            c[0].toggle(f"Use {row['feed']}", value=bool(row["enabled"]), key=key, label_visibility="collapsed",
+                        on_change=_set_enabled, args=(row["feed"], key))
+            c[1].html(f"<div><strong>{ui.esc(row['feed'])}</strong><br>"
+                      f"<span class='sg-card-note'>{ui.esc('Phishing list' if row['kind'] == 'phishing' else 'Popular-sites list')}"
+                      f"</span></div>")
+            c[2].html(ui.badge(label, tone, ic))
+            c[3].html(f"<div class='sg-mono'>{row['entries']:,}<br><span class='sg-card-note'>entries</span></div>")
+            c[4].html(f"<div class='sg-mono' style='font-size:0.85rem'>{ui.esc(row['last_update_utc'] or 'never')}"
+                      f"<br><span class='sg-card-note'>last update (UTC)</span></div>")
+            if row["ok"] is False and row["error"]:
+                st.caption("Last error: " + row["error"][:200])
 
-    st.markdown("#### Settings (URLs, formats, adding your own feeds)")
-    cfg_df = pd.DataFrame([vars(f) for f in intel_store.feeds()])
-    edited = st.data_editor(
-        cfg_df, num_rows="dynamic", hide_index=True, width="stretch", key="feed_editor",
-        column_config={
-            "kind": st.column_config.SelectboxColumn("kind", options=["phishing", "popular"], required=True),
-            "fmt": st.column_config.SelectboxColumn("format", options=["lines", "rank_csv", "csv"], required=True,
-                                                    help="lines = one URL per line; rank_csv = rank,domain; "
-                                                         "csv = CSV with a header, read the column named in 'column'"),
-            "column": st.column_config.TextColumn("column", help="Only for format csv, e.g. url or Domain"),
-            "enabled": st.column_config.CheckboxColumn("enabled"),
-            "refresh_hours": st.column_config.NumberColumn("refresh (h)", min_value=1, step=1),
-            "top_n": st.column_config.NumberColumn("top N", min_value=1, step=1000),
-        })
-    if st.button("Save feed settings"):
-        try:
-            feeds = []
-            for r in edited.to_dict("records"):
-                if not str(r.get("name") or "").strip():
-                    continue
-                top_n = r.get("top_n")
-                feeds.append(FeedConfig(
-                    name=str(r["name"]).strip(), url=str(r["url"]).strip(), kind=r["kind"],
-                    fmt=r["fmt"], enabled=bool(r["enabled"]),
-                    refresh_hours=int(r.get("refresh_hours") or 24),
-                    top_n=None if pd.isna(top_n) else int(top_n), notes=str(r.get("notes") or ""),
-                    column=(str(r.get("column")).strip() or None) if r.get("column") and not pd.isna(r.get("column")) else None))
-            intel_store.save_feeds(feeds)
-            st.success(f"Saved {len(feeds)} feeds to {FEEDS_CONFIG.name}.")
-        except (ValueError, KeyError) as exc:
-            st.error(f"Not saved: {exc}")
-
-    st.markdown("#### Update feeds")
+    ui.section("Update feeds")
     names = [f.name for f in intel_store.feeds()]
-    c1, c2 = st.columns(2)
+    c1, c2 = st.columns(2, gap="large")
     with c1:
         pick = st.selectbox("Feed", names)
-        if st.button("Download now"):
+        b1, b2 = st.columns(2)
+        if b1.button("Download now", icon=":material/download:"):
             with st.spinner(f"Downloading {pick} (large lists can take a minute)..."):
                 r = intel_store.refresh(pick)
             (st.success if r["ok"] else st.error)(
                 f"{pick}: {r['entries']:,} entries" + (f" | {r['error']}" if r["error"] else ""))
-        if st.button("Update all enabled feeds that are due"):
+        if b2.button("Update all that are due", icon=":material/sync:"):
             with st.spinner("Downloading..."):
                 for r in intel_store.refresh_due():
                     (st.success if r["ok"] else st.error)(
                         f"{r['feed']}: {r['entries']:,} entries" + (f" | {r['error']}" if r["error"] else ""))
     with c2:
         up_feed = st.selectbox("Load a downloaded file into", names, key="up_feed")
-        up_file = st.file_uploader("Feed file (txt, csv or zip)", type=["txt", "csv", "zip"], key="feed_file")
-        if up_file is not None and st.button("Load file"):
+        up_file = st.file_uploader("Feed file (txt, csv or zip)", type=["txt", "csv", "zip"], key="feed_file",
+                                   help="Use this when your network blocks a feed: download it in a browser first.")
+        if up_file is not None and st.button("Load file", icon=":material/upload:"):
             r = intel_store.ingest_bytes(up_feed, up_file.getvalue())
             st.success(f"{up_feed}: {r['entries']:,} entries loaded from upload.")
 
-
-def live_test_section():
-    st.markdown("#### Live test of the ML model")
-    st.caption("Scores fresh phishing-feed URLs and popular-site home pages with the ML model only "
-               "(feed matching off, to avoid testing the feed against itself). Domains used in "
-               "training are excluded when data/processed/train.csv is present.")
-    n_live = st.number_input("URLs per class", 100, 10000, 1000, 100)
-    if st.button("Run live test"):
-        tr = ROOT / "data" / "processed" / "train.csv"
-        excl = set(pd.read_csv(tr, usecols=["group"])["group"]) if tr.exists() else set()
-        try:
-            rep = live_test(bundle, intel_store, int(n_live), int(n_live), excl)
-            k1, k2, k3 = st.columns(3)
-            k1.metric("Recall on feed phishing", f"{rep['recall_on_feed_phishing']:.1%}")
-            k2.metric("False alarms on popular sites", f"{rep['false_positive_rate_on_popular']:.1%}")
-            k3.metric("Precision (1:1 mix)", f"{rep['precision']:.1%}")
-            for c in rep["caveats"]:
-                st.caption("• " + c)
-            (REPORTS / "live_test.json").write_text(json.dumps(rep, indent=2), encoding="utf-8")
-        except SystemExit as exc:
-            st.error(str(exc))
+    with st.expander("Feed settings (URLs, formats, add your own feed)", icon=":material/tune:"):
+        cfg_df = pd.DataFrame([vars(f) for f in intel_store.feeds()])
+        edited = st.data_editor(
+            cfg_df, num_rows="dynamic", hide_index=True, key="feed_editor",
+            column_config={
+                "kind": st.column_config.SelectboxColumn("kind", options=["phishing", "popular"], required=True),
+                "fmt": st.column_config.SelectboxColumn(
+                    "format", options=["lines", "rank_csv", "csv"], required=True,
+                    help="lines = one URL per line; rank_csv = rank,domain; csv = CSV with a header, read the "
+                         "column named in 'column'"),
+                "column": st.column_config.TextColumn("column", help="Only for format csv, e.g. url or Domain"),
+                "enabled": st.column_config.CheckboxColumn("enabled"),
+                "refresh_hours": st.column_config.NumberColumn("refresh (h)", min_value=1, step=1),
+                "top_n": st.column_config.NumberColumn("top N", min_value=1, step=1000),
+            })
+        if st.button("Save feed settings", type="primary", icon=":material/save:"):
+            try:
+                feeds = []
+                for r in edited.to_dict("records"):
+                    if not str(r.get("name") or "").strip():
+                        continue
+                    top_n = r.get("top_n")
+                    col = r.get("column")
+                    feeds.append(FeedConfig(
+                        name=str(r["name"]).strip(), url=str(r["url"]).strip(), kind=r["kind"],
+                        fmt=r["fmt"], enabled=bool(r["enabled"]),
+                        refresh_hours=int(r.get("refresh_hours") or 24),
+                        top_n=None if pd.isna(top_n) else int(top_n), notes=str(r.get("notes") or ""),
+                        column=(str(col).strip() or None) if col and not pd.isna(col) else None))
+                intel_store.save_feeds(feeds)
+                st.success(f"Saved {len(feeds)} feeds to {FEEDS_CONFIG.name}.")
+            except (ValueError, KeyError) as exc:
+                st.error(f"Not saved: {exc}")
 
 
 # ================================================================ page: dashboard
 def page_dashboard():
-    st.title("🛡️ SOC-Lite Phishing URL Analyst")
-    st.caption("Summary of all scans, the deployed model and threat-feed health. "
-               "Static analysis only: submitted URLs are never opened.")
+    ui.page_header("Security Overview", "All scans from the local audit log, the deployed model and threat-feed "
+                   "health. Static analysis only: submitted URLs are never opened.", "SOC-Lite Phishing URL Analyst")
     scans = all_scans(DB_PATH)
-    ok = scans[scans["verdict"] != "error"]
+    ok = scans[scans["verdict"] != "error"].copy()
+    ok["verdict_source"] = ok["verdict_source"].fillna("ml")
     n = len(ok)
     counts = ok["verdict"].value_counts()
-    k = st.columns(5)
-    k[0].metric("URLs scanned", f"{n:,}")
-    k[1].metric("Phishing", f"{int(counts.get('phishing', 0)):,}")
-    k[2].metric("Needs review", f"{int(counts.get('review', 0)):,}")
-    k[3].metric("Benign", f"{int(counts.get('benign', 0)):,}")
-    k[4].metric("Flagged rate", f"{(counts.get('phishing', 0) + counts.get('review', 0)) / n:.1%}" if n else "n/a")
+    flagged_n = int(counts.get("phishing", 0) + counts.get("review", 0))
+    st.session_state["dashboard_total"] = n
+    ui.kpi_tiles([
+        {"label": "URLs scanned", "value": f"{n:,}", "note": f"{len(scans) - n} invalid inputs"},
+        {"label": "Phishing", "value": f"{int(counts.get('phishing', 0)):,}", "tone": "phishing"},
+        {"label": "Suspicious", "value": f"{int(counts.get('review', 0)):,}", "tone": "review"},
+        {"label": "Benign", "value": f"{int(counts.get('benign', 0)):,}", "tone": "benign"},
+        {"label": "Flagged rate", "value": f"{flagged_n / n:.1%}" if n else "n/a"},
+        {"label": "Caught by feeds", "value": f"{int((ok['verdict_source'] == 'feed').sum()):,}", "tone": "feed"}])
 
     if n == 0:
-        st.info("No scans yet. Use **Test a URL** or **Batch Scanner** and the charts will appear here.")
+        st.info("No scans yet. Use Test a URL or Batch Scanner and the charts will appear here.",
+                icon=":material/insights:")
     else:
-        ok = ok.assign(date=pd.to_datetime(ok["ts_utc"]).dt.date)
-        c1, c2 = st.columns([1.6, 1])
+        ok["date"] = pd.to_datetime(ok["ts_utc"]).dt.date.astype(str)
+        flagged = ok[ok["verdict"].isin(["phishing", "review"])]
+        c1, c2 = st.columns([1.6, 1], gap="large")
         with c1:
             st.markdown("**Verdicts per day**")
             daily = ok.groupby(["date", "verdict"]).size().reset_index(name="n")
             fig = go.Figure()
-            for v, color in VERDICT_COLORS.items():
+            for v in ("phishing", "review", "benign"):
                 d = daily[daily["verdict"] == v]
-                fig.add_bar(x=d["date"].astype(str), y=d["n"], name=v.title(), marker_color=color)
-            fig.update_layout(barmode="stack", height=300, margin=dict(l=10, r=10, t=10, b=10),
-                              legend=dict(orientation="h", y=1.12), yaxis_title="URLs",
-                              xaxis_type="category")
-            st.plotly_chart(fig, width="stretch")
+                fig.add_bar(x=d["date"], y=d["n"], name=ui.VERDICT[v]["label"], marker_color=ch.STATUS[v],
+                            hovertemplate="%{x}: %{y} URLs<extra>" + ui.VERDICT[v]["label"] + "</extra>")
+            ch.style(fig, 300, y_title="URLs")
+            fig.update_layout(barmode="stack", xaxis_type="category")
+            ch.show(fig, key="daily")
         with c2:
-            st.markdown("**Who flagged it?** (phishing + review)")
-            flagged = ok[ok["verdict"].isin(["phishing", "review"])]
-            names = {"ml": "ML model", "feed": "Threat feed", "ml+feed": "ML, popular domain (review)"}
-            src = flagged["verdict_source"].fillna("ml").map(lambda v: names.get(v, v)).value_counts()
-            fig = go.Figure(go.Bar(x=src.values, y=src.index, orientation="h", marker_color="#2a78d6",
-                                   text=src.values, textposition="outside"))
-            fig.update_layout(height=300, margin=dict(l=10, r=30, t=10, b=10), xaxis_title="URLs")
-            st.plotly_chart(fig, width="stretch")
+            st.markdown("**Who flagged it** (phishing and suspicious)")
+            src = flagged["verdict_source"].map(source_text).value_counts()
+            fig = go.Figure(go.Bar(x=src.values, y=src.index, orientation="h", marker_color=ch.series(0),
+                                   text=src.values, textposition="outside", cliponaxis=False,
+                                   hovertemplate="%{y}: %{x}<extra></extra>"))
+            ch.style(fig, 300, x_title="URLs", legend=False)
+            ch.show(fig, key="sources")
 
-        c3, c4 = st.columns([1.6, 1])
+        c3, c4 = st.columns([1.6, 1], gap="large")
         with c3:
             st.markdown("**Distribution of ML phishing scores**")
-            fig = go.Figure(go.Histogram(x=ok["phishing_probability"].dropna(), nbinsx=20,
-                                         marker_color="#2a78d6"))
-            fig.add_vline(x=threshold, line_dash="dash", line_color="#0b0b0b",
-                          annotation_text=f"threshold {threshold:.2f}")
-            fig.update_layout(height=280, margin=dict(l=10, r=10, t=10, b=10),
-                              xaxis_title="phishing probability", yaxis_title="URLs")
-            st.plotly_chart(fig, width="stretch")
+            fig = go.Figure(go.Histogram(x=ok["phishing_probability"].dropna(), xbins=dict(start=0, end=1, size=0.05),
+                                         marker_color=ch.series(0), hovertemplate="%{x}: %{y} URLs<extra></extra>"))
+            fig.add_vline(x=threshold, line_dash="dash", line_color=ch.INK[ch.mode()]["text"],
+                          annotation_text=f"threshold {threshold:.2f}",
+                          annotation_font_color=ch.INK[ch.mode()]["muted"])
+            ch.style(fig, 280, x_title="phishing probability", y_title="URLs", legend=False)
+            fig.update_xaxes(range=[0, 1])
+            ch.show(fig, key="hist")
         with c4:
             st.markdown("**Most-flagged domains**")
             top = (flagged.groupby("root_domain")
                    .agg(detections=("verdict", "size"), max_score=("phishing_probability", "max"))
                    .sort_values("detections", ascending=False).head(8).reset_index())
-            st.dataframe(top, hide_index=True, width="stretch")
+            top["root_domain"] = top["root_domain"].map(defang)
+            st.dataframe(top, hide_index=True, column_config={
+                "root_domain": "Domain (defanged)", "detections": "Detections",
+                "max_score": st.column_config.ProgressColumn("Max score", min_value=0.0, max_value=1.0,
+                                                             format="percent")})
             brands = {}
             for u in flagged["safe_url"]:
                 try:
@@ -704,56 +1009,51 @@ def page_dashboard():
             if brands:
                 st.markdown("**Impersonated brands**")
                 st.dataframe(pd.DataFrame(sorted(brands.items(), key=lambda x: -x[1])[:8],
-                                          columns=["brand", "URLs"]), hide_index=True, width="stretch")
+                                          columns=["Brand", "URLs"]), hide_index=True)
 
-        st.markdown("**Latest detections**")
+        ui.section("Latest detections")
         latest = flagged.tail(10).iloc[::-1]
         st.dataframe(pd.DataFrame({
-            "time (UTC)": latest["ts_utc"], "URL (defanged)": latest["safe_url"].map(defang),
-            "verdict": latest["verdict"], "by": latest["verdict_source"].fillna("ml"),
-            "score": latest["phishing_probability"].round(3)}), hide_index=True, width="stretch")
+            "Time (UTC)": latest["ts_utc"], "URL (defanged)": latest["safe_url"].map(defang),
+            "Verdict": latest["verdict"].map(lambda v: ui.VERDICT[v]["label"]),
+            "Decided by": latest["verdict_source"].map(source_text),
+            "ML probability": latest["phishing_probability"]}), hide_index=True, column_config={
+                "ML probability": st.column_config.ProgressColumn(min_value=0.0, max_value=1.0, format="percent"),
+                "URL (defanged)": st.column_config.TextColumn(width="large")})
+        st.page_link(PAGES["history"], label="Open full scan history", icon=":material/history:")
 
-    st.divider()
-    m1, m2 = st.columns(2)
+    m1, m2 = st.columns(2, gap="large")
     with m1:
-        st.markdown("**Deployed model**")
+        ui.section("Deployed model")
         tm = sch.get("test_metrics", {})
-        st.dataframe(pd.DataFrame([
-            {"item": "Model", "value": sch["model_name"]},
-            {"item": "Features", "value": f"{len(bundle.features)} ({sch['scope']} scope)"},
-            {"item": "Training rows", "value": f"{sch.get('trained_on_rows', 0):,}"},
-            {"item": "Decision threshold", "value": f"{threshold:.2f}"},
-            *[{"item": f"Test {k.replace('_', '-')}", "value": f"{v:.3f}"} for k, v in tm.items()],
-        ]), hide_index=True, width="stretch")
+        ui.key_values([("Model", sch["model_name"]), ("Features", f"{len(bundle.features)} ({sch['scope']} scope)"),
+                       ("Training rows", f"{sch.get('trained_on_rows', 0):,}"),
+                       ("Decision threshold", f"{threshold:.2f}"), ("Scoring mode", mode)]
+                      + [(f"Test {k.replace('_', '-')}", f"{v:.3f}") for k, v in tm.items()])
     with m2:
-        st.markdown("**Threat-feed health**")
+        ui.section("Threat-feed health")
         cfg = {f.name: f for f in intel_store.feeds()}
         rows = []
         for f in intel_store.status():
-            last = f["last_update_utc"]
-            if not f["enabled"]:
-                state = "switched off"
-            elif f["ok"] is None:
-                state = "not downloaded"
-            elif not f["ok"]:
-                state = "last update failed"
-            else:
-                age = (pd.Timestamp.now(tz="UTC") - pd.Timestamp(last)).total_seconds() / 3600
-                state = "OK" if age <= cfg[f["feed"]].refresh_hours else f"stale ({age:.0f} h old)"
-            rows.append({"feed": f["feed"], "kind": f["kind"], "entries": f"{f['entries']:,}",
-                         "status": state})
-        st.dataframe(pd.DataFrame(rows), hide_index=True, width="stretch")
+            label, tone, ic = feed_state(f, cfg[f["feed"]].refresh_hours)
+            rows.append(f"<li><span>{ui.badge(label, tone, ic)}</span><span><strong>{ui.esc(f['feed'])}</strong>"
+                        f" <span class='sg-card-note'>{f['entries']:,} entries, {ui.esc(f['kind'])} list</span>"
+                        f"</span></li>")
+        ui.render(f"<ul class='sg-list'>{''.join(rows)}</ul>")
 
 
-_PAGES = [  # (key, function, title, icon)
-    ("dashboard", page_dashboard, "Dashboard", "🛡️"),
-    ("test-url", page_inspect, "Test a URL", "🔎"),
-    ("batch", page_batch, "Batch Scanner", "📄"),
-    ("evaluation", page_evaluation, "Model Evaluation", "📈"),
-    ("feeds", page_feeds, "Threat Feeds", "⚙️"),
-]
 # SOCGUARD_DEFAULT_PAGE lets the automated tests open a page other than the dashboard.
 _default = os.environ.get("SOCGUARD_DEFAULT_PAGE", "dashboard")
-pg = st.navigation([st.Page(fn, title=title, icon=icon, url_path=key, default=(key == _default))
-                    for key, fn, title, icon in _PAGES])
+_SPECS = [  # (key, function, title, material icon)
+    ("dashboard", page_dashboard, "Dashboard", "space_dashboard"),
+    ("test-url", page_inspect, "Test a URL", "search"),
+    ("batch", page_batch, "Batch Scanner", "upload_file"),
+    ("history", page_history, "Scan History", "history"),
+    ("evaluation", page_evaluation, "Model Evaluation", "monitoring"),
+    ("feeds", page_feeds, "Threat Feeds", "rss_feed"),
+]
+PAGES = {k: st.Page(fn, title=t, icon=f":material/{ic}:", url_path=k, default=(k == _default))
+         for k, fn, t, ic in _SPECS}
+pg = st.navigation({"Operations": [PAGES[k] for k in ("dashboard", "test-url", "batch", "history")],
+                    "Model and intel": [PAGES[k] for k in ("evaluation", "feeds")]})
 pg.run()

@@ -10,7 +10,10 @@ This folder is a new, self-contained codebase. The earlier Flask app in the repo
 
 ```
 soc_prototype/
-├── app.py                      # Streamlit app: Dashboard, Test a URL, Batch Scanner, Model Evaluation, Threat Feeds pages
+├── app.py                      # Streamlit app: Dashboard, Test a URL, Batch Scanner, Scan History, Model Evaluation, Threat Feeds
+├── ui/                         # design tokens (tokens.css), escaped HTML components, chart styling, logo
+├── .streamlit/config.toml      # light/dark theme, fonts, telemetry off
+├── docs/UI_AUDIT.md            # UI/UX audit, design system, contrast measurements
 ├── train_eval.py               # 5-model benchmark, hypothesis tests, 300-DPI charts, model bundle
 ├── requirements.txt
 ├── pytest.ini
@@ -71,11 +74,14 @@ The Cisco Umbrella list (`rank,domain`, zipped) can be passed to `--tranco` beca
 
 | Page | What it shows |
 |---|---|
-| Dashboard | Totals from the audit log: scans, verdicts per day, which source flagged each URL (ML, feed, or both), score distribution against the threshold, most-flagged domains, impersonated brands, latest detections, the deployed model and feed health. |
-| Test a URL | One URL: verdict gauge, privacy-guard actions, risk factors, feed matches, and a four-step calculation: URL structure, feature values, per-feature contributions (waterfall), and the sigmoid that turns the total into the probability. The analysis downloads as Markdown or JSON. |
-| Batch Scanner | A CSV of URLs, scanned and logged to `audit_logs.db`, with a JSON IOC export. If the CSV has a label column (`label`, `is_phishing`, ...), the batch is graded: ML-only and final-verdict precision, recall and F1. |
-| Model Evaluation | The committed benchmark charts and tables, plus the live test against current feeds. |
-| Threat Feeds | Per-feed on/off toggles, feed settings, refresh and file upload. |
+| Dashboard | KPI tiles, verdicts per day, which source flagged each URL, score distribution against the threshold, most-flagged domains, impersonated brands, latest detections, the deployed model and feed health. |
+| Test a URL | Sample inputs, a verdict banner, separate cards for the ML score, threat-feed evidence and the final rule-based decision, lexical/host signal tiles, rule indicators, Privacy Guard actions, and tabs with the exact score breakdown, feature vector, URL structure, pivots and Markdown/JSON downloads. |
+| Batch Scanner | A CSV of URLs (a sample CSV is downloadable), scanned and logged to `audit_logs.db`, with a JSON IOC export. A label column (`label`, `is_phishing`, ...) grades the batch: ML-only and final-verdict precision, recall and F1. |
+| Scan History | The audit log with filters (verdict, source, mode, domain, date), row selection with a copyable defanged indicator, and CSV/JSON export of the filtered rows. |
+| Model Evaluation | Best-model tiles, a side-by-side table of the five models, a metric dot plot, prediction-time and feature-importance charts, the 300-DPI report figures, hypothesis tests, and the live test. |
+| Threat Feeds | Feed health tiles, one card per feed with an on/off switch, update and upload actions, and feed settings. |
+
+The sidebar holds the scoring mode (Hybrid = feeds and ML, or ML only), the decision threshold and the optional host lookups. The UI layer is in `ui/` (design tokens, escaped HTML components, chart styling) and `.streamlit/config.toml` (light and dark themes). See `docs/UI_AUDIT.md` for the audit, the design tokens and the contrast measurements.
 
 **How the score breakdown is computed.** For XGBoost, the contributions are TreeSHAP values from `booster.predict(..., pred_contribs=True)`. They are in log-odds, and base value + contributions = the model's margin, so sigmoid(margin) is exactly the probability shown. For Logistic Regression, each contribution is coefficient × scaled feature value, plus the intercept. For other models, the app falls back to an approximate method (replacing one feature at a time with a typical legitimate value) and labels it as approximate.
 

@@ -93,7 +93,7 @@ def test_streamlit_app_runs(trained, tmp_path, monkeypatch):
     monkeypatch.setenv("SOCGUARD_INTEL_DB", str(tmp_path / "intel.db"))
     monkeypatch.setenv("SOCGUARD_FEEDS_CONFIG", str(tmp_path / "feeds.json"))
     app_path = os.path.join(os.path.dirname(te.__file__), "app.py")
-    for page in ("dashboard", "batch", "evaluation", "feeds"):
+    for page in ("dashboard", "batch", "history", "evaluation", "feeds"):
         monkeypatch.setenv("SOCGUARD_DEFAULT_PAGE", page)
         at = AppTest.from_file(app_path, default_timeout=60)
         at.run()
@@ -101,17 +101,21 @@ def test_streamlit_app_runs(trained, tmp_path, monkeypatch):
     monkeypatch.setenv("SOCGUARD_DEFAULT_PAGE", "test-url")
     at = AppTest.from_file(app_path, default_timeout=60)
     at.run()
-    at.text_input[0].set_value("http://paypal.com.secure-login.xyz/verify")
-    at.button[0].click().run()
+    # defanged input must work: it is refanged before scoring (regression test)
+    at.text_input(key="url_input").set_value("hxxp://paypal.com.secure-login[.]xyz/verify?email=a@b.com")
+    next(b for b in at.button if "Analyze" in b.label).click().run()
     assert not at.exception
-    assert any("Verdict" in e.value for e in at.error) or any("Verdict" in e.value for e in at.success)
+    res = at.session_state["inspect_entry"]["res"]
+    assert res["verdict"] in {"phishing", "review", "benign"}
+    assert "[.]" in res["defanged_url"] and "a@b.com" not in res["defanged_url"]
+    assert any(c.value.startswith("Verdict:") for c in at.caption)
     assert any("How this score was calculated" in m.value for m in at.markdown)
-    # the scan is logged and shows on the dashboard
+    # the scan is logged and shows on the dashboard and in the history
     monkeypatch.setenv("SOCGUARD_DEFAULT_PAGE", "dashboard")
     at = AppTest.from_file(app_path, default_timeout=60)
     at.run()
     assert not at.exception
-    assert at.metric[0].value == "1"
+    assert at.session_state["dashboard_total"] == 1
 
 
 def test_live_test_uses_ml_only(trained, tmp_path):
