@@ -4,13 +4,13 @@ DCA3202 capstone: *AI-Based Phishing URL Detection: A Comparative Analysis of Ma
 
 This folder is a new, self-contained codebase. The earlier Flask app in the repository root is left untouched.
 
-**Build status:** complete. It has the data pipeline, features, the five-model benchmark with hypothesis tests, and the Streamlit app, threat-intel feeds, and 42 offline tests.
+**Build status:** complete. It has the data pipeline, features, the five-model benchmark with hypothesis tests, and the multipage Streamlit app (dashboard, URL tester with an exact score breakdown, batch scanner, model evaluation, threat feeds), and 45 offline tests.
 
 ## Folder structure
 
 ```
 soc_prototype/
-├── app.py                      # Streamlit dashboard: Inspector, Batch scanner, Benchmark tabs
+├── app.py                      # Streamlit app: Dashboard, Test a URL, Batch Scanner, Model Evaluation, Threat Feeds pages
 ├── train_eval.py               # 5-model benchmark, hypothesis tests, 300-DPI charts, model bundle
 ├── requirements.txt
 ├── pytest.ini
@@ -18,14 +18,14 @@ soc_prototype/
 │   ├── sanitizer.py            # Zero-touch Privacy Guard: strip/redact, defang, safe pivots
 │   ├── features.py             # 31 lexical features + optional RDAP/DNS host lookups
 │   ├── data_pipeline.py        # loaders, cleaning, domain-grouped split, leakage/shortcut audits
-│   ├── model_io.py             # save/load the model bundle, local explanations
+│   ├── model_io.py             # save/load the model bundle, exact score breakdown (TreeSHAP / LR)
 │   ├── audit.py                # SQLite audit log + JSON IOC report
 │   ├── threat_intel.py         # feed settings, download, local store, matching, live test
 │   └── lists.py                # curated keywords, brands, shorteners, hosting platforms
 ├── tests/
 │   ├── test_step1.py           # 27 tests: sanitizer, features, pipeline
-│   ├── test_step2.py           # 8 tests: statistics, training run, bundle, audit log, app, live test
-│   └── test_threat_intel.py    # 7 tests: feed parsing, matching, verdict policy, settings
+│   ├── test_step2.py           # 10 tests: statistics, training run, bundle, breakdown, audit log, app pages, live test
+│   └── test_threat_intel.py    # 8 tests: feed parsing (incl. CSV column), matching, verdict policy, settings
 ├── data/
 │   ├── raw/                    # put openphish feed.txt, tranco.csv, PhiUSIIL CSV here (git-ignored)
 │   └── processed/              # train.csv, test.csv, external_validation.csv, data_report.json
@@ -45,7 +45,7 @@ py -m venv .venv
 .venv\Scripts\Activate.ps1
 pip install -r requirements.txt
 
-python -m pytest                                  # 42 offline tests (about 1 minute)
+python -m pytest                                  # 45 offline tests (about 1 minute)
 python -m socguard.sanitizer                      # demo of the Privacy Guard
 python -m socguard.features                       # prints the feature table + a demo
 python -m socguard.data_pipeline --sample         # synthetic data -> data/processed/
@@ -66,6 +66,18 @@ python -m socguard.data_pipeline --phiusiil data/raw/PhiUSIIL_Phishing_URL_Datas
 ```
 
 The Cisco Umbrella list (`rank,domain`, zipped) can be passed to `--tranco` because it has the same layout. Check each source's terms of use before downloading.
+
+## The app's pages
+
+| Page | What it shows |
+|---|---|
+| Dashboard | Totals from the audit log: scans, verdicts per day, which source flagged each URL (ML, feed, or both), score distribution against the threshold, most-flagged domains, impersonated brands, latest detections, the deployed model and feed health. |
+| Test a URL | One URL: verdict gauge, privacy-guard actions, risk factors, feed matches, and a four-step calculation: URL structure, feature values, per-feature contributions (waterfall), and the sigmoid that turns the total into the probability. The analysis downloads as Markdown or JSON. |
+| Batch Scanner | A CSV of URLs, scanned and logged to `audit_logs.db`, with a JSON IOC export. If the CSV has a label column (`label`, `is_phishing`, ...), the batch is graded: ML-only and final-verdict precision, recall and F1. |
+| Model Evaluation | The committed benchmark charts and tables, plus the live test against current feeds. |
+| Threat Feeds | Per-feed on/off toggles, feed settings, refresh and file upload. |
+
+**How the score breakdown is computed.** For XGBoost, the contributions are TreeSHAP values from `booster.predict(..., pred_contribs=True)`. They are in log-odds, and base value + contributions = the model's margin, so sigmoid(margin) is exactly the probability shown. For Logistic Regression, each contribution is coefficient × scaled feature value, plus the intercept. For other models, the app falls back to an approximate method (replacing one feature at a time with a typical legitimate value) and labels it as approximate.
 
 ## Label convention
 
@@ -123,13 +135,14 @@ How to read this:
 
 The full numbers are in `outputs/reports/`. Single-URL latency for Random Forest (about 60 to 75 ms) is inflated by its `n_jobs=-1` setting, which adds overhead when predicting one row.
 
-## Threat-intel feeds (socguard/threat_intel.py, app tab 4)
+## Threat-intel feeds (socguard/threat_intel.py, Threat Feeds page)
 
 The app can check URLs against local copies of public feeds, alongside the ML score.
 
-* **Settings:** use the *Threat Intel Feeds* tab to enable or disable feeds, edit their URLs, add your own, and see each feed's last update, entry count and last error. Settings are saved to `config/feeds.json`, and the feed data to `intel/intel.db`. Both stay on your machine and are git-ignored.
+* **Settings:** use the *Threat Feeds* page to switch each feed on or off with its own toggle, edit their URLs, add your own, and see each feed's last update, entry count and last error. Settings are saved to `config/feeds.json`, and the feed data to `intel/intel.db`. Both stay on your machine and are git-ignored.
 * **Defaults:** OpenPhish Community, Phishing.Database ACTIVE, Tranco Top Sites, and Cisco Umbrella (disabled). Check each provider's terms of use before you enable a feed.
 * **Offline fallback:** if your network blocks a feed, download the file in a browser and load it with *Load a downloaded file*.
+* **Feed formats:** `lines` (one URL or domain per line), `rank_csv` (rank,domain lists such as Tranco and Umbrella), and `csv` (any CSV; name the URL column in the *column* field).
 * **Command line:** `python -m socguard.threat_intel refresh` (or `refresh --force`, `status`, `livetest --n 1000`).
 * **Verdict policy:**
   * A feed listing the exact URL makes the verdict phishing.

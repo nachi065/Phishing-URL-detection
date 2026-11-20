@@ -25,7 +25,8 @@ CREATE TABLE IF NOT EXISTS scans (
     verdict TEXT NOT NULL,            -- 'phishing', 'benign', 'review' or 'error'
     phishing_probability REAL,
     model_name TEXT,
-    model_scope TEXT
+    model_scope TEXT,
+    verdict_source TEXT               -- 'ml', 'feed' or 'ml+feed'
 );
 CREATE INDEX IF NOT EXISTS idx_scans_batch ON scans(batch_id);
 """
@@ -42,6 +43,9 @@ def new_batch_id() -> str:
 def connect(db_path: str | Path = "audit_logs.db") -> sqlite3.Connection:
     con = sqlite3.connect(str(db_path))
     con.executescript(SCHEMA)
+    cols = {r[1] for r in con.execute("PRAGMA table_info(scans)")}
+    if "verdict_source" not in cols:          # databases created by an older version
+        con.execute("ALTER TABLE scans ADD COLUMN verdict_source TEXT")
     return con
 
 
@@ -52,9 +56,11 @@ def log_scans(db_path, rows: list[dict], *, batch_id: str, mode: str,
     with closing(connect(db_path)) as con, con:   # close the file handle (Windows locks it)
         con.executemany(
             "INSERT INTO scans (ts_utc, batch_id, mode, safe_url, root_domain, verdict,"
-            " phishing_probability, model_name, model_scope) VALUES (?,?,?,?,?,?,?,?,?)",
+            " phishing_probability, model_name, model_scope, verdict_source)"
+            " VALUES (?,?,?,?,?,?,?,?,?,?)",
             [(ts, batch_id, mode, r["safe_url"], r.get("root_domain"), r["verdict"],
-              r.get("phishing_probability"), model_name, model_scope) for r in rows])
+              r.get("phishing_probability"), model_name, model_scope, r.get("verdict_source"))
+             for r in rows])
     return len(rows)
 
 
@@ -66,6 +72,16 @@ def recent_scans(db_path, limit: int = 200):
             "SELECT ts_utc, batch_id, mode, safe_url, root_domain, verdict,"
             " ROUND(phishing_probability, 4) AS phishing_probability, model_name"
             " FROM scans ORDER BY id DESC LIMIT ?", con, params=(limit,))
+
+
+def all_scans(db_path):
+    """Every logged scan (for the dashboard)."""
+    import pandas as pd
+
+    with closing(connect(db_path)) as con:
+        return pd.read_sql_query(
+            "SELECT ts_utc, batch_id, mode, safe_url, root_domain, verdict, phishing_probability,"
+            " model_name, verdict_source FROM scans ORDER BY id", con)
 
 
 def build_ioc_report(results: list[dict], *, batch_id: str, model_name: str,

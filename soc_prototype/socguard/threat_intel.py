@@ -63,11 +63,13 @@ class FeedConfig:
     name: str
     url: str
     kind: str = "phishing"         # "phishing" or "popular"
-    fmt: str = "lines"             # "lines" (one URL per line) or "rank_csv" (rank,domain)
+    fmt: str = "lines"             # "lines" (one URL per line), "rank_csv" (rank,domain)
+                                   # or "csv" (CSV with a header row; see `column`)
     enabled: bool = True
     refresh_hours: int = 12
     top_n: int | None = None       # popular lists: keep only the top N domains
     notes: str = ""
+    column: str | None = None      # fmt="csv": header of the column holding the URL/domain
 
 
 # Feed URLs as known on 2026-11-20. Providers change URLs and terms; check each
@@ -120,10 +122,36 @@ def _text_from_bytes(data: bytes) -> str:
     return data.decode("utf-8", errors="replace")
 
 
+def _csv_column_values(text: str, column: str) -> list[str]:
+    """Values of one named column from a CSV with a header row.
+    Lines starting with '#' (comments used by some feeds) are ignored."""
+    import csv
+
+    lines = [ln for ln in text.splitlines() if ln.strip() and not ln.lstrip().startswith("#")]
+    reader = csv.reader(lines)
+    header = next(reader, None)
+    if not header:
+        return []
+    names = [h.strip().lower() for h in header]
+    if column.strip().lower() not in names:
+        raise ValueError(f"column {column!r} not found; columns are: {', '.join(header[:12])}")
+    idx = names.index(column.strip().lower())
+    return [r[idx] for r in reader if len(r) > idx]
+
+
 def parse_feed(data: bytes, cfg: FeedConfig) -> tuple[list[tuple], int]:
     """Return (rows, skipped). rows = (url_norm, host, grp) tuples."""
     rows, skipped, seen = [], 0, set()
-    for i, line in enumerate(_text_from_bytes(data).splitlines()):
+    text = _text_from_bytes(data)
+    if cfg.fmt == "csv":
+        values = _csv_column_values(text, cfg.column or "")
+        # Re-use the two code paths below: popular lists become "rank,domain" lines.
+        if cfg.kind == "popular":
+            text = "\n".join(f"{i + 1},{v}" for i, v in enumerate(values))
+            cfg = FeedConfig(**{**asdict(cfg), "fmt": "rank_csv"})
+        else:
+            text = "\n".join(values)
+    for i, line in enumerate(text.splitlines()):
         line = line.strip()
         if not line or line.startswith(("#", "!")):
             continue
@@ -179,8 +207,10 @@ class ThreatIntel:
         if len(names) != len(set(names)):
             raise ValueError("Feed names must be unique.")
         for f in feeds:
-            if f.kind not in ("phishing", "popular") or f.fmt not in ("lines", "rank_csv"):
+            if f.kind not in ("phishing", "popular") or f.fmt not in ("lines", "rank_csv", "csv"):
                 raise ValueError(f"Invalid kind/format for feed {f.name!r}.")
+            if f.fmt == "csv" and not (f.column or "").strip():
+                raise ValueError(f"Feed {f.name!r}: format 'csv' needs a column name.")
             if not f.url.lower().startswith(("https://", "http://")):
                 raise ValueError(f"Feed {f.name!r}: URL must start with https:// or http://")
         self.config_path.parent.mkdir(parents=True, exist_ok=True)

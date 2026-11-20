@@ -92,13 +92,26 @@ def test_streamlit_app_runs(trained, tmp_path, monkeypatch):
     monkeypatch.setenv("SOCGUARD_DB", str(tmp_path / "audit.db"))
     monkeypatch.setenv("SOCGUARD_INTEL_DB", str(tmp_path / "intel.db"))
     monkeypatch.setenv("SOCGUARD_FEEDS_CONFIG", str(tmp_path / "feeds.json"))
-    at = AppTest.from_file(os.path.join(os.path.dirname(te.__file__), "app.py"), default_timeout=60)
+    app_path = os.path.join(os.path.dirname(te.__file__), "app.py")
+    for page in ("dashboard", "batch", "evaluation", "feeds"):
+        monkeypatch.setenv("SOCGUARD_DEFAULT_PAGE", page)
+        at = AppTest.from_file(app_path, default_timeout=60)
+        at.run()
+        assert not at.exception, page
+    monkeypatch.setenv("SOCGUARD_DEFAULT_PAGE", "test-url")
+    at = AppTest.from_file(app_path, default_timeout=60)
     at.run()
-    assert not at.exception
     at.text_input[0].set_value("http://paypal.com.secure-login.xyz/verify")
     at.button[0].click().run()
     assert not at.exception
     assert any("Verdict" in e.value for e in at.error) or any("Verdict" in e.value for e in at.success)
+    assert any("How this score was calculated" in m.value for m in at.markdown)
+    # the scan is logged and shows on the dashboard
+    monkeypatch.setenv("SOCGUARD_DEFAULT_PAGE", "dashboard")
+    at = AppTest.from_file(app_path, default_timeout=60)
+    at.run()
+    assert not at.exception
+    assert at.metric[0].value == "1"
 
 
 def test_live_test_uses_ml_only(trained, tmp_path):
@@ -112,3 +125,28 @@ def test_live_test_uses_ml_only(trained, tmp_path):
     rep = live_test(load_bundle(trained / "models"), ti, 10, 10)
     assert rep["phishing_urls"] == 2 and rep["legit_homepages"] == 2
     assert 0 <= rep["recall_on_feed_phishing"] <= 1
+
+
+def test_breakdown_adds_up(trained):
+    import math
+
+    b = load_bundle(trained / "models")
+    for u in ["https://www.wikipedia.org/", "http://paypal.com.verify-acct.xyz/login"]:
+        bd = b.breakdown(u)
+        if bd["exact"]:
+            total = bd["base_value"] + sum(r["contribution"] for r in bd["contributions"])
+            assert abs(1 / (1 + math.exp(-total)) - bd["probability"]) < 1e-4
+        assert len(bd["contributions"]) == len(b.features)
+
+
+def test_breakdown_exact_on_committed_xgboost_model():
+    import math
+    from pathlib import Path
+
+    d = Path(te.__file__).parent / "outputs" / "models"
+    if not (d / "model_xgboost.json").exists():
+        pytest.skip("committed XGBoost bundle not present")
+    bd = load_bundle(d).breakdown("https://secure-login-verify.example-auth.com/signin")
+    assert bd["exact"]
+    total = bd["base_value"] + sum(r["contribution"] for r in bd["contributions"])
+    assert abs(1 / (1 + math.exp(-total)) - bd["probability"]) < 1e-4

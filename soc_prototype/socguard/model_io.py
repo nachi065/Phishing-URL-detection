@@ -94,6 +94,54 @@ class ModelBundle:
         return out[:top_k]
 
 
+    # ---------------------------------------------- exact score breakdown
+    def breakdown(self, url: str) -> dict:
+        """Decompose the phishing score of one URL into per-feature contributions.
+
+        XGBoost: TreeSHAP values from XGBoost itself (pred_contribs=True).
+          They are exact and additive in log-odds:
+              margin = base_value + sum(contributions)
+              probability = 1 / (1 + exp(-margin))
+        Logistic Regression: contribution_i = coefficient_i x scaled_value_i,
+          base_value = intercept (also exact and additive).
+        Other models: falls back to explain() (feature substitution), which is
+          an approximation and is labelled as such.
+        """
+        row = pd.DataFrame([extract_features(url, scope=self.scope)])[self.features].astype(float)
+        Xs = self.scaler.transform(row)
+        prob = float(self.model.predict_proba(Xs)[0, 1])
+        medians = self.schema["legit_medians"]
+        name = type(self.model).__name__
+        base, contribs, method, exact = None, None, "", False
+        if name == "XGBClassifier":
+            import xgboost as xgb
+
+            vals = self.model.get_booster().predict(xgb.DMatrix(Xs), pred_contribs=True)[0]
+            contribs, base = vals[:-1], float(vals[-1])
+            method, exact = "TreeSHAP (XGBoost pred_contribs), log-odds", True
+        elif name == "LogisticRegression":
+            contribs = self.model.coef_[0] * Xs[0]
+            base = float(self.model.intercept_[0])
+            method, exact = "coefficient x scaled value, log-odds", True
+        rows = []
+        if contribs is not None:
+            for f, raw, sc, c in zip(self.features, row.iloc[0], Xs[0], contribs):
+                rows.append({"feature": f, "value": float(raw), "scaled_value": float(sc),
+                             "typical_legit_value": medians.get(f), "contribution": float(c)})
+            margin = base + float(np.sum(contribs))
+        else:
+            approx = {d["feature"]: d["contribution"] for d in self.explain(url, top_k=len(self.features))}
+            for f, raw, sc in zip(self.features, row.iloc[0], Xs[0]):
+                rows.append({"feature": f, "value": float(raw), "scaled_value": float(sc),
+                             "typical_legit_value": medians.get(f), "contribution": approx.get(f, 0.0)})
+            margin = None
+            method = "feature substitution (approximate, probability points)"
+        rows.sort(key=lambda d: abs(d["contribution"]), reverse=True)
+        return {"model": self.schema["model_name"], "scope": self.scope, "method": method,
+                "exact": exact, "base_value": base, "margin": margin, "probability": prob,
+                "contributions": rows}
+
+
 def _versions() -> dict:
     import sklearn
     vers = {"python": platform.python_version(), "scikit-learn": sklearn.__version__,

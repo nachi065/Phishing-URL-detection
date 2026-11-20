@@ -84,3 +84,15 @@ def test_settings_validation(intel):
         intel.save_feeds([FeedConfig("A", "file:///etc/passwd")])
     with pytest.raises(ValueError):
         intel.save_feeds([FeedConfig("A", "https://a"), FeedConfig("A", "https://b")])
+
+
+def test_csv_column_format(tmp_path):
+    ti = ThreatIntel(db_path=tmp_path / "c.db", config_path=tmp_path / "c.json")
+    ti.save_feeds([FeedConfig("Stats", "https://x.invalid/s.csv", "phishing", "csv", column="url"),
+                   FeedConfig("Maj", "https://x.invalid/m.csv", "popular", "csv", column="Domain")])
+    ti.ingest_bytes("Stats", b'# comment line\n"date","score","url"\n"2026-11-20","7","http://bad.xyz/login"\n')
+    ti.ingest_bytes("Maj", b"GlobalRank,TldRank,Domain\n1,1,google.com\n2,2,wikipedia.org\n")
+    assert ti.lookup("http://bad.xyz/login")[0]["match"] == "exact_url"
+    assert ti.lookup("https://www.wikipedia.org/")[0]["kind"] == "popular"
+    with pytest.raises(ValueError):
+        ti.save_feeds([FeedConfig("X", "https://x.invalid/x.csv", "phishing", "csv")])
