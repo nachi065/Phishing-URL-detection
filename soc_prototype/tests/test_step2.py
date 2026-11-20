@@ -191,3 +191,21 @@ def test_app_uses_external_service(trained, tmp_path, monkeypatch):
     assert calls and calls[0].endswith("/domains/wikipedia.org")      # root domain only
     assert res["verdict"] == "phishing" and res["verdict_source"] == "external"
     assert res["external"][0]["provider"] == "VirusTotal"
+
+
+def test_batch_paste_box(trained, tmp_path, monkeypatch):
+    """URLs pasted one per line are scanned; blank and # lines are skipped."""
+    from streamlit.testing.v1 import AppTest
+
+    for k, v in {"SOCGUARD_OUTPUTS": trained, "SOCGUARD_DB": tmp_path / "a.db", "SOCGUARD_INTEL_DB": tmp_path / "i.db",
+                 "SOCGUARD_FEEDS_CONFIG": tmp_path / "f.json", "SOCGUARD_EXT_CONFIG": tmp_path / "e.json",
+                 "SOCGUARD_EXT_CACHE": tmp_path / "c.json", "SOCGUARD_DEFAULT_PAGE": "batch"}.items():
+        monkeypatch.setenv(k, str(v))
+    at = AppTest.from_file(os.path.join(os.path.dirname(te.__file__), "app.py"), default_timeout=60)
+    at.run()
+    at.text_area(key="batch_text").set_value(
+        "hxxp://paypal.com.secure-login[.]xyz/verify\n\n# comment\nhttps://www.wikipedia.org/\nnot a url\n")
+    next(b for b in at.button if "Scan pasted" in b.label).click().run()
+    assert not at.exception
+    res = at.session_state["batch"]["results"]
+    assert len(res) == 3 and res[2]["verdict"] == "error"

@@ -637,38 +637,55 @@ def results_table(df: pd.DataFrame, key: str | None = None, selectable: bool = F
 
 
 def page_batch():
-    ui.page_header("Batch Scanner", f"Upload a CSV with a column named url (otherwise the first column is used), "
-                   f"up to {MAX_BATCH_ROWS:,} rows. Add a label column (1/phishing or 0/legitimate) to grade "
-                   "the model on your own list.", "Bulk triage and SOC export")
-    c1, c2 = st.columns([3, 1], vertical_alignment="bottom")
-    up = c1.file_uploader("CSV file", type=["csv"])
-    c2.download_button("Sample CSV", SAMPLE_CSV, file_name="sample_urls.csv", mime="text/csv",
-                       on_click="ignore", icon=":material/download:", help="Defanged demo URLs with labels.")
-    if up is not None:
-        try:
-            df_in = pd.read_csv(up, dtype=str, keep_default_na=False)
-        except Exception as exc:  # malformed file
-            st.error(f"Could not read the CSV: {exc}")
-            df_in = None
-        if df_in is not None and len(df_in.columns):
-            col = next((c for c in df_in.columns if c.strip().lower() == "url"), df_in.columns[0])
-            lab_col = next((c for c in df_in.columns
-                            if c.strip().lower() in LABEL_COLUMNS and c != col), None)
-            pairs = [(u, (df_in[lab_col].iloc[i] if lab_col else None))
-                     for i, u in enumerate(df_in[col].tolist()) if str(u).strip()]
-            if len(pairs) > MAX_BATCH_ROWS:
-                st.warning(f"{len(pairs):,} rows found. Only the first {MAX_BATCH_ROWS:,} are scanned.")
-                pairs = pairs[:MAX_BATCH_ROWS]
-            urls = [u for u, _ in pairs]
-            labels = [parse_label(lbl) for _, lbl in pairs] if lab_col else None
-            st.caption(f"Column {col}: {len(urls):,} URLs" + (f". Labels from {lab_col}." if lab_col else "."))
-            if st.button("Run batch scan", type="primary", icon=":material/play_arrow:"):
-                with st.spinner("Scoring URLs..."):
-                    results = analyse(urls, bundle, threshold, intel)
-                batch_id = new_batch_id()
-                log_scans(DB_PATH, results, batch_id=batch_id, mode="batch",
-                          model_name=sch["model_name"], model_scope=sch["scope"])
-                st.session_state["batch"] = {"id": batch_id, "results": results, "labels": labels}
+    ui.page_header("Batch Scanner", f"Paste URLs (one per line) or upload a CSV, up to {MAX_BATCH_ROWS:,} URLs. "
+                   "In a CSV, a column named url is used (otherwise the first column); add a label column "
+                   "(1/phishing or 0/legitimate) to grade the model on your own list.", "Bulk triage and SOC export")
+    urls, labels, run = [], None, False
+    tab_paste, tab_csv = st.tabs([":material/content_paste: Paste URLs", ":material/upload_file: Upload CSV"])
+    with tab_paste:
+        with st.form("batch_paste", border=False):
+            text = st.text_area("URLs, one per line", height=200, key="batch_text",
+                                placeholder="hxxp://paypal.com.secure-login[.]xyz/verify\nhttps://www.wikipedia.org/",
+                                help="Blank lines and lines starting with # are skipped. Defanged URLs are "
+                                     "accepted. Nothing is opened or fetched.")
+            pasted = st.form_submit_button("Scan pasted URLs", type="primary", icon=":material/play_arrow:")
+        if pasted:
+            urls = [ln.strip() for ln in text.splitlines() if ln.strip() and not ln.strip().startswith("#")]
+            if not urls:
+                st.warning("Paste at least one URL.")
+            run = bool(urls)
+    with tab_csv:
+        c1, c2 = st.columns([3, 1], vertical_alignment="bottom")
+        up = c1.file_uploader("CSV file", type=["csv"])
+        c2.download_button("Sample CSV", SAMPLE_CSV, file_name="sample_urls.csv", mime="text/csv",
+                           on_click="ignore", icon=":material/download:", help="Defanged demo URLs with labels.")
+        if up is not None:
+            try:
+                df_in = pd.read_csv(up, dtype=str, keep_default_na=False)
+            except Exception as exc:  # malformed file
+                st.error(f"Could not read the CSV: {exc}")
+                df_in = None
+            if df_in is not None and len(df_in.columns):
+                col = next((c for c in df_in.columns if c.strip().lower() == "url"), df_in.columns[0])
+                lab_col = next((c for c in df_in.columns
+                                if c.strip().lower() in LABEL_COLUMNS and c != col), None)
+                pairs = [(u, (df_in[lab_col].iloc[i] if lab_col else None))
+                         for i, u in enumerate(df_in[col].tolist()) if str(u).strip()]
+                st.caption(f"Column {col}: {len(pairs):,} URLs" + (f". Labels from {lab_col}." if lab_col else "."))
+                if st.button("Run batch scan", type="primary", icon=":material/play_arrow:"):
+                    urls = [u for u, _ in pairs]
+                    labels = [parse_label(lbl) for _, lbl in pairs] if lab_col else None
+                    run = bool(urls)
+    if run:
+        if len(urls) > MAX_BATCH_ROWS:
+            st.warning(f"{len(urls):,} URLs found. Only the first {MAX_BATCH_ROWS:,} are scanned.")
+            urls, labels = urls[:MAX_BATCH_ROWS], (labels[:MAX_BATCH_ROWS] if labels else None)
+        with st.spinner(f"Scoring {len(urls):,} URLs..."):
+            results = analyse(urls, bundle, threshold, intel)
+        batch_id = new_batch_id()
+        log_scans(DB_PATH, results, batch_id=batch_id, mode="batch",
+                  model_name=sch["model_name"], model_scope=sch["scope"])
+        st.session_state["batch"] = {"id": batch_id, "results": results, "labels": labels}
     if "batch" not in st.session_state:
         return
     b = st.session_state["batch"]
