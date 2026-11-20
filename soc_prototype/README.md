@@ -81,7 +81,7 @@ The Cisco Umbrella list (`rank,domain`, zipped) can be passed to `--tranco` beca
 | Model Evaluation | Best-model tiles, a side-by-side table of the five models, a metric dot plot, prediction-time and feature-importance charts, the 300-DPI report figures, hypothesis tests, and the live test. |
 | Threat Feeds | Feed health tiles, one card per feed with an on/off switch, update and upload actions, and feed settings. |
 
-The sidebar holds the scoring mode (Hybrid = feeds and ML, or ML only), the decision threshold and the optional host lookups. The UI layer is in `ui/` (design tokens, escaped HTML components, chart styling) and `.streamlit/config.toml` (light and dark themes). See `docs/UI_AUDIT.md` for the audit, the design tokens and the contrast measurements.
+The sidebar holds the scoring mode (Hybrid = feeds and ML, or ML only), the decision threshold, how URLs are shown (plain text that is not clickable, or defanged) and the optional host lookups. The UI layer is in `ui/` (design tokens, escaped HTML components, chart styling) and `.streamlit/config.toml` (light and dark themes). See `docs/UI_AUDIT.md` for the audit, the design tokens and the contrast measurements.
 
 **How the score breakdown is computed.** For XGBoost, the contributions are TreeSHAP values from `booster.predict(..., pred_contribs=True)`. They are in log-odds, and base value + contributions = the model's margin, so sigmoid(margin) is exactly the probability shown. For Logistic Regression, each contribution is coefficient × scaled feature value, plus the intercept. For other models, the app falls back to an approximate method (replacing one feature at a time with a typical legitimate value) and labels it as approximate.
 

@@ -7,8 +7,9 @@ Pages
   Model & intel  Model Evaluation, Threat Feeds
 
 Safety: the app never fetches, renders or follows a submitted URL. It analyses
-the text of the URL only. URLs are displayed defanged (hxxp, [.]) and never as
-clickable links. The optional host lookups (off by default) send only the root
+the text of the URL only. URLs are shown as plain, non-clickable text or, if the
+analyst chooses, defanged (hxxp, [.]); never as clickable links. Shared exports
+(IOC JSON, Markdown report) are always defanged. The optional host lookups (off by default) send only the root
 domain to RDAP/DNS, never the full URL.
 
 UI code lives in ui/: tokens.css (design tokens), components.py (escaped HTML
@@ -48,7 +49,7 @@ FEEDS_CONFIG = Path(os.environ.get("SOCGUARD_FEEDS_CONFIG", ROOT / "config" / "f
 MAX_BATCH_ROWS = 5000
 FEATURE_DESC = {f.name: f.description for f in FEATURE_SPECS}
 
-# Sample inputs for demos. They are shown defanged and only ever analysed as text.
+# Sample inputs for demos. They are written defanged and only ever analysed as text.
 PRESETS = {
     "Benign site": "https://www.wikipedia.org/wiki/Phishing",
     "Brand lookalike": "hxxp://paypal.com.secure-login[.]xyz/verify?email=analyst@example.com&utm_source=mail",
@@ -138,9 +139,9 @@ def url_structure(safe_url: str) -> list[dict]:
     p = parse_url(safe_url)
     return [
         {"part": "scheme", "value": p.scheme or "(none)"},
-        {"part": "host", "value": defang(p.host)},
+        {"part": "host", "value": show_url(p.host)},
         {"part": "sub-domain", "value": p.subdomain or "(none)"},
-        {"part": "registered domain (eTLD+1)", "value": defang(p.root_domain)},
+        {"part": "registered domain (eTLD+1)", "value": show_url(p.root_domain)},
         {"part": "public suffix (TLD)", "value": p.suffix or "(IP address)"},
         {"part": "port", "value": str(p.port) if p.port else "(default)"},
         {"part": "path", "value": p.path or "/"},
@@ -272,6 +273,11 @@ with st.sidebar:
     threshold = st.slider("Decision threshold", 0.05, 0.95, float(bundle.threshold), 0.05,
                           help="URLs with an ML probability at or above this value are flagged. Lower catches "
                                "more phishing (higher recall) but raises more false alarms.")
+    url_display = st.segmented_control(
+        "Show URLs as", ["Plain text", "Defanged"], default="Plain text", key="url_display",
+        help="Plain text shows the real URL (https://, dots) but never as a clickable link. Defanged shows "
+             "hxxp:// and [.] so a copied URL cannot be opened by accident. Either way the URL is the "
+             "privacy-stripped version.") or "Plain text"
     use_lookup = st.toggle(
         "Host lookups (RDAP age, DNS A/MX)", value=False,
         help="Sends only the root domain to RDAP and your DNS resolver, 2 s timeout, cached. "
@@ -288,6 +294,17 @@ with st.sidebar:
                   + [(f"Test {k.replace('_', '-')}", f"{v:.3f}") for k, v in tm.items()
                      if k in ("recall", "f1", "roc_auc")], target=st.sidebar)
 intel = intel_store if mode == "Hybrid" else None
+
+
+def show_url(u) -> str:
+    """Display form of a stored (privacy-stripped) URL or domain, per the sidebar setting.
+    Plain text is never turned into a link: tables, code blocks and escaped HTML do not linkify."""
+    if not isinstance(u, str) or not u or u == "(invalid input)":
+        return u if isinstance(u, str) else ""
+    return defang(u) if url_display == "Defanged" else u
+
+
+URL_COL = "URL"
 
 
 # ================================================================ page: Test a URL
@@ -342,7 +359,7 @@ def render_result(entry: dict) -> None:
     thr, intel_on = entry["threshold"], entry["intel_on"]
     p = res["phishing_probability"]
     ml_v = res["ml_verdict"]
-    ui.verdict_banner(res["verdict"], res.get("verdict_source"), res["defanged_url"],
+    ui.verdict_banner(res["verdict"], res.get("verdict_source"), show_url(res["safe_url"]),
                       f"ML probability {p:.1%} against a threshold of {thr:.0%}. "
                       + (res.get("intel_reason") or ("No threat-feed match." if intel_on
                                                      else "Threat feeds not used (ML only mode).")))
@@ -494,13 +511,15 @@ def render_calculation(res: dict, bd: dict, threshold: float, intel_on: bool, ru
                    "contribution.")
     with t3:
         st.dataframe(pd.DataFrame(url_structure(res["safe_url"])), hide_index=True,
-                     column_config={"part": "Part", "value": st.column_config.TextColumn("Value (defanged)",
+                     column_config={"part": "Part", "value": st.column_config.TextColumn("Value",
                                                                                          width="large")})
     with t4:
-        st.markdown("**Defanged indicator** (copy button on the right)")
-        st.code(res["defanged_url"], language=None)
+        st.markdown("**Indicator** (copy button on the right). Privacy-stripped; shown as text, not a link.")
+        st.code(show_url(res["safe_url"]), language=None)
+        if url_display != "Defanged":
+            st.caption(f"Defanged form for sharing: {res['defanged_url']}")
         st.markdown("**Analyst pivots.** These open an external site and send only the root domain "
-                    f"`{defang(res['root_domain'])}`, never the full URL.")
+                    f"`{show_url(res['root_domain'])}`, never the full URL.")
         cols = st.columns(len(pivot_links(res["root_domain"])) or 1)
         for c, (label, link) in zip(cols, pivot_links(res["root_domain"]).items()):
             c.link_button(label, link, icon=":material/open_in_new:")
@@ -526,8 +545,8 @@ SAMPLE_CSV = pd.DataFrame({
 
 def results_table(df: pd.DataFrame, key: str | None = None, selectable: bool = False):
     show = pd.DataFrame({
-        "URL (defanged)": df["defanged_url"],
-        "Root domain": df["root_domain"].map(lambda d: defang(d) if d else ""),
+        URL_COL: df["safe_url"].map(show_url),
+        "Root domain": df["root_domain"].map(show_url),
         "Verdict": df["verdict"].map(lambda v: ui.VERDICT.get(v, ui.VERDICT["error"])["label"]),
         "Decided by": df.get("verdict_source", pd.Series([""] * len(df))).map(
             lambda v: source_text(v) if isinstance(v, str) and v else ""),
@@ -536,7 +555,7 @@ def results_table(df: pd.DataFrame, key: str | None = None, selectable: bool = F
     })
     cfg = {"ML probability": st.column_config.ProgressColumn("ML probability", min_value=0.0, max_value=1.0,
                                                             format="percent"),
-           "URL (defanged)": st.column_config.TextColumn(width="large")}
+           URL_COL: st.column_config.TextColumn(width="large")}
     if selectable:
         return st.dataframe(show, hide_index=True, column_config=cfg, key=key, on_select="rerun",
                             selection_mode="single-row")
@@ -607,7 +626,7 @@ def page_batch():
     d1, d2, _ = st.columns([1, 1, 2])
     d1.download_button("IOC report (JSON)", ioc_json(report), file_name=f"ioc_report_{b['id']}.json",
                        mime="application/json", on_click="ignore", icon=":material/data_object:")
-    export = res_df[["defanged_url", "root_domain", "verdict", "verdict_source", "phishing_probability",
+    export = res_df[["safe_url", "defanged_url", "root_domain", "verdict", "verdict_source", "phishing_probability",
                      "intel_reason"]]
     d2.download_button("Results (CSV)", export.to_csv(index=False), file_name=f"scan_results_{b['id']}.csv",
                        mime="text/csv", on_click="ignore", icon=":material/table:")
@@ -616,7 +635,7 @@ def page_batch():
 # ================================================================ page: history
 def page_history():
     ui.page_header("Scan History", "Every scan in the local audit log (audit_logs.db). Only privacy-stripped "
-                   "URLs are stored. Filter, inspect a row, copy its defanged indicator or export.", "Audit trail")
+                   "URLs are stored. Filter, inspect a row, copy its indicator or export.", "Audit trail")
     scans = all_scans(DB_PATH)
     if scans.empty:
         st.info("No scans logged yet. Use Test a URL or Batch Scanner.")
@@ -647,7 +666,7 @@ def page_history():
     view = view.assign(defanged_url=view["safe_url"].map(lambda u: defang(u) if u != "(invalid input)" else u))
     st.caption(f"{len(view):,} of {len(scans):,} scans match. Select a row to inspect it.")
     table = pd.DataFrame({
-        "Time (UTC)": view["ts_utc"].str.replace("T", " ").str.rstrip("Z"), "URL (defanged)": view["defanged_url"],
+        "Time (UTC)": view["ts_utc"].str.replace("T", " ").str.rstrip("Z"), URL_COL: view["safe_url"].map(show_url),
         "Verdict": view["verdict"].map(lambda v: ui.VERDICT.get(v, ui.VERDICT["error"])["label"]),
         "Decided by": view["verdict_source"].map(source_text), "ML probability": view["phishing_probability"],
         "Mode": view["mode"], "Batch": view["batch_id"]})
@@ -655,19 +674,19 @@ def page_history():
                          selection_mode="single-row", height=380, column_config={
                              "ML probability": st.column_config.ProgressColumn(min_value=0.0, max_value=1.0,
                                                                               format="percent"),
-                             "URL (defanged)": st.column_config.TextColumn(width="large")})
+                             URL_COL: st.column_config.TextColumn(width="large")})
     rows = event.selection.rows if hasattr(event, "selection") else []
     if rows:
         r = view.iloc[rows[0]]
         ui.section("Selected scan")
         ui.render(f'<div style="margin-bottom:8px">{ui.verdict_badge(r["verdict"])} '
                   f'{ui.badge(source_text(r["verdict_source"]), "accent", "dot")}</div>')
-        st.code(r["defanged_url"], language=None)
-        ui.key_values([("Root domain", defang(r["root_domain"] or "")), ("Time (UTC)", r["ts_utc"]),
+        st.code(show_url(r["safe_url"]), language=None)
+        ui.key_values([("Root domain", show_url(r["root_domain"] or "")), ("Time (UTC)", r["ts_utc"]),
                        ("ML probability", "n/a" if pd.isna(r["phishing_probability"])
                         else f"{r['phishing_probability']:.4f}"),
                        ("Model", f"{r['model_name']}"), ("Batch", r["batch_id"])])
-    out = view[["ts_utc", "batch_id", "mode", "defanged_url", "root_domain", "verdict", "verdict_source",
+    out = view[["ts_utc", "batch_id", "mode", "safe_url", "defanged_url", "root_domain", "verdict", "verdict_source",
                 "phishing_probability", "model_name"]]
     d1, d2, _ = st.columns([1, 1, 2])
     d1.download_button("Export filtered (CSV)", out.to_csv(index=False), file_name="scan_history.csv",
@@ -994,9 +1013,9 @@ def page_dashboard():
             top = (flagged.groupby("root_domain")
                    .agg(detections=("verdict", "size"), max_score=("phishing_probability", "max"))
                    .sort_values("detections", ascending=False).head(8).reset_index())
-            top["root_domain"] = top["root_domain"].map(defang)
+            top["root_domain"] = top["root_domain"].map(show_url)
             st.dataframe(top, hide_index=True, column_config={
-                "root_domain": "Domain (defanged)", "detections": "Detections",
+                "root_domain": "Domain", "detections": "Detections",
                 "max_score": st.column_config.ProgressColumn("Max score", min_value=0.0, max_value=1.0,
                                                              format="percent")})
             brands = {}
@@ -1014,12 +1033,12 @@ def page_dashboard():
         ui.section("Latest detections")
         latest = flagged.tail(10).iloc[::-1]
         st.dataframe(pd.DataFrame({
-            "Time (UTC)": latest["ts_utc"], "URL (defanged)": latest["safe_url"].map(defang),
+            "Time (UTC)": latest["ts_utc"], URL_COL: latest["safe_url"].map(show_url),
             "Verdict": latest["verdict"].map(lambda v: ui.VERDICT[v]["label"]),
             "Decided by": latest["verdict_source"].map(source_text),
             "ML probability": latest["phishing_probability"]}), hide_index=True, column_config={
                 "ML probability": st.column_config.ProgressColumn(min_value=0.0, max_value=1.0, format="percent"),
-                "URL (defanged)": st.column_config.TextColumn(width="large")})
+                URL_COL: st.column_config.TextColumn(width="large")})
         st.page_link(PAGES["history"], label="Open full scan history", icon=":material/history:")
 
     m1, m2 = st.columns(2, gap="large")

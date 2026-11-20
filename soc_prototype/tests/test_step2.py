@@ -109,6 +109,8 @@ def test_streamlit_app_runs(trained, tmp_path, monkeypatch):
     assert res["verdict"] in {"phishing", "review", "benign"}
     assert "[.]" in res["defanged_url"] and "a@b.com" not in res["defanged_url"]
     assert any(c.value.startswith("Verdict:") for c in at.caption)
+    # default display is plain text (real URL, not a link); the defanged form stays available
+    assert any(c.value == "http://paypal.com.secure-login.xyz/verify?email=REDACTED" for c in at.code)
     assert any("How this score was calculated" in m.value for m in at.markdown)
     # the scan is logged and shows on the dashboard and in the history
     monkeypatch.setenv("SOCGUARD_DEFAULT_PAGE", "dashboard")

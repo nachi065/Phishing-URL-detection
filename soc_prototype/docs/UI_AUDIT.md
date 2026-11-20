@@ -70,7 +70,8 @@ Status icons are decorative glyphs, always next to a text label. Their contrast 
 
 ## 4. Safety controls in the UI
 
-* No submitted URL is fetched, rendered, or shown as a clickable link. Tables, banners, history and exports show the defanged form.
+* No submitted URL is fetched, rendered, or shown as a clickable link. A sidebar switch (*Show URLs as*) chooses plain text (default, real `https://` and dots, still not clickable) or the defanged form (`hxxp`, `[.]`) for tables, banners and history. Shared files (IOC JSON, Markdown report) are always defanged; the CSV exports carry both columns.
+* Either way the URL shown is the privacy-stripped one (tokens and e-mail values redacted). The raw URL is never stored, so it cannot be shown later.
 * The only external links are the analyst pivots (Netcraft, CheckPhish). They are labelled and send the root domain only.
 * Custom HTML is escaped in `ui/components.py` and then sanitised again by Streamlit (DOMPurify). Inline SVG is stripped by that sanitiser, which is why the icons are Unicode glyphs.
 
