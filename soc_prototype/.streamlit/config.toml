@@ -5,7 +5,7 @@
 gatherUsageStats = false      # no telemetry calls (they also fail on locked-down networks)
 
 [client]
-toolbarMode = "minimal"       # hide the developer "Deploy" menu in the demo
+toolbarMode = "viewer"        # keep Settings (theme switch), hide the developer "Deploy" menu
 
 [server]
 runOnSave = false

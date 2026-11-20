@@ -2,15 +2,93 @@
 
 DCA3202 capstone: *AI-Based Phishing URL Detection: A Comparative Analysis of Machine Learning Models*.
 
-This folder is a new, self-contained codebase. The earlier Flask app in the repository root is left untouched.
+This folder is the current build of the project: a self-contained codebase with its own requirements. The earlier Flask app (PhishGuard) in the repository root is kept as the first prototype and is not changed by this folder.
 
-**Build status:** complete. It has the data pipeline, features, the five-model benchmark with hypothesis tests, and the multipage Streamlit app (dashboard, URL tester with an exact score breakdown, batch scanner, model evaluation, threat feeds), and 45 offline tests.
+**Build status (2026-11-20):** complete. It contains:
+
+* a leak-free data pipeline and 31 lexical URL features;
+* the five-model benchmark with hypothesis tests and 300-DPI report charts;
+* threat-intel feeds;
+* a multipage Streamlit app: Dashboard, Test a URL, Batch Scanner, Scan History, Model Evaluation and Threat Feeds, with light and dark themes;
+* 45 offline tests.
+
+The app works on the text of a URL only. It never opens, fetches or renders a submitted URL.
+
+## Run the app
+
+You need **Python 3.12 or newer**. The pinned versions in `requirements.txt` were tested with Python 3.13 and 3.14. Run the commands below from the `soc_prototype` folder. The first start needs internet to install packages and takes a few minutes. After that, the app opens at http://localhost:8501.
+
+**Windows, one click:** double-click `run.bat`. It creates `.venv` on the first run, installs the packages and starts the app. Close the window, or press Ctrl+C, to stop.
+
+**Windows, Command Prompt (manual):**
+
+```bat
+cd "E:\path\to\phishing-url-detection\soc_prototype"
+py -m venv .venv
+.venv\Scripts\python -m pip install -r requirements.txt
+.venv\Scripts\python -m pytest -q
+.venv\Scripts\python -m streamlit run app.py
+```
+
+`.venv\Scripts\python -m pytest -q` runs the 45 offline tests (about a minute). In PowerShell, the same commands work.
+
+**macOS / Linux:** run `./run.sh`, or:
+
+```sh
+python3 -m venv .venv
+.venv/bin/python -m pip install -r requirements.txt
+.venv/bin/python -m streamlit run app.py
+```
+
+The trained model and the benchmark results are committed in `outputs/`, so the app works straight after cloning. Training is only needed if you want to reproduce or change the results (see *Reproduce the results*).
+
+## Update an existing copy
+
+```bat
+cd "E:\path\to\phishing-url-detection"
+git pull
+cd soc_prototype
+.venv\Scripts\python -m pip install -r requirements.txt
+.venv\Scripts\python -m streamlit run app.py
+```
+
+* Stop the running app (Ctrl+C) before pulling, and start it again afterwards. Streamlit does not reload changed modules in `ui/` or `socguard/` on its own.
+* The pip step is only needed when `requirements.txt` changed. Running it when nothing changed does no harm.
+* Your local data is git-ignored and kept on update: the scan log (`audit_logs.db`), downloaded feeds (`intel/`), feed settings (`config/feeds.json`) and data files (`data/raw`, `data/processed`).
+
+## Demo walkthrough (about 5 minutes)
+
+1. **Threat Feeds:** click *Update all that are due* once, so the feeds have entries. Each feed card shows its status, number of entries and last update.
+2. **Test a URL:** click the sample *Brand lookalike* and then *Analyze URL*. Show:
+   * the verdict banner;
+   * the three separate cards: ML score, threat-feed evidence and final decision;
+   * the signal tiles and rule indicators;
+   * the *Score breakdown* tab, where the feature contributions add up exactly to the probability.
+3. Try *Benign site* and *Raw IP host* to show a low and a high score.
+4. **Batch Scanner:** download *Sample CSV*, upload it and click *Run batch scan*. Because the file has a `label` column, the page also grades the model. Export the IOC report.
+5. **Scan History:** filter by verdict, select a row and copy its URL.
+6. **Dashboard:** the totals and charts now include the demo scans.
+7. **Model Evaluation:** the five-model comparison, charts, hypothesis tests and the live test against current feeds.
+
+Sidebar settings: *Scoring* (Hybrid uses the feeds and the ML model; ML only ignores the feeds), *Decision threshold*, *Show URLs as* (plain text or defanged) and *Host lookups* (off by default). The theme is chosen in the menu at the top right (⋮): System, Light or Dark.
+
+## Troubleshooting
+
+| Symptom | Fix |
+|---|---|
+| Feeds show 0 entries | Open *Threat Feeds* and click *Download now* or *Update all that are due*. If your network blocks a feed, download its file in a browser and use *Load a downloaded file*. |
+| "No trained model found" | The `outputs/models` folder is missing. Pull the repository again, or run `python train_eval.py --sample`. |
+| Changes do not appear after an update | Stop the app with Ctrl+C and start it again. |
+| Fonts look different offline | The app loads Inter and JetBrains Mono from Google Fonts. Without internet, it uses the system fonts, which is expected. |
+| Port 8501 is busy | `python -m streamlit run app.py --server.port 8502` |
+| Starting fresh with an empty scan log | Stop the app and delete `audit_logs.db`. It is created again on the next scan. |
 
 ## Folder structure
 
 ```
 soc_prototype/
 ├── app.py                      # Streamlit app: Dashboard, Test a URL, Batch Scanner, Scan History, Model Evaluation, Threat Feeds
+├── run.bat / run.sh            # one-click start (creates .venv on the first run)
 ├── ui/                         # design tokens (tokens.css), escaped HTML components, chart styling, logo
 ├── .streamlit/config.toml      # light/dark theme, fonts, telemetry off
 ├── docs/UI_AUDIT.md            # UI/UX audit, design system, contrast measurements
@@ -37,30 +115,31 @@ soc_prototype/
 │   ├── charts/                 # 300-DPI PNGs for the report
 │   ├── models/                 # winning model, scaler.joblib, feature_schema.joblib/.json
 │   └── reports/                # benchmark CSV/Markdown, CV folds, hypothesis tests, run_info
+├── config/feeds.json           # your feed settings (created by the app, git-ignored)
+├── intel/intel.db              # downloaded feed indicators (git-ignored)
 └── audit_logs.db               # SQLite scan log, created by the app (git-ignored)
 ```
 
-## Quick start (Windows PowerShell)
+## Reproduce the results (command line)
 
-```powershell
-cd soc_prototype
-py -m venv .venv
-.venv\Scripts\Activate.ps1
-pip install -r requirements.txt
+With the virtual environment active (`.venv\Scripts\activate` in Command Prompt, `.venv\Scripts\Activate.ps1` in PowerShell, `source .venv/bin/activate` on macOS/Linux):
 
+```bat
 python -m pytest                                  # 45 offline tests (about 1 minute)
 python -m socguard.sanitizer                      # demo of the Privacy Guard
 python -m socguard.features                       # prints the feature table + a demo
 python -m socguard.data_pipeline --sample         # synthetic data -> data/processed/
 python train_eval.py                              # benchmark -> outputs/
-streamlit run app.py                              # opens the dashboard in the browser
+python -m streamlit run app.py                    # opens the dashboard in the browser
 ```
+
+`train_eval.py` overwrites `outputs/`. Restart the app afterwards.
 
 `python train_eval.py --sample` does the synthetic data step and the benchmark in one go. Useful options: `--max-train 0` uses every training row (SVM becomes slow), `--no-tune` skips tuning, `--balance smote` switches to SMOTE, and `--scopes host` runs one feature scope only.
 
 With real data:
 
-```powershell
+```bat
 # OpenPhish + Tranco as the main data, PhiUSIIL as external validation
 python -m socguard.data_pipeline --openphish data/raw/feed.txt --tranco data/raw/tranco.csv --tranco-top 20000 --phiusiil data/raw/PhiUSIIL_Phishing_URL_Dataset.csv
 
@@ -77,7 +156,7 @@ The Cisco Umbrella list (`rank,domain`, zipped) can be passed to `--tranco` beca
 | Dashboard | KPI tiles, verdicts per day, which source flagged each URL, score distribution against the threshold, most-flagged domains, impersonated brands, latest detections, the deployed model and feed health. |
 | Test a URL | Sample inputs, a verdict banner, separate cards for the ML score, threat-feed evidence and the final rule-based decision, lexical/host signal tiles, rule indicators, Privacy Guard actions, and tabs with the exact score breakdown, feature vector, URL structure, pivots and Markdown/JSON downloads. |
 | Batch Scanner | A CSV of URLs (a sample CSV is downloadable), scanned and logged to `audit_logs.db`, with a JSON IOC export. A label column (`label`, `is_phishing`, ...) grades the batch: ML-only and final-verdict precision, recall and F1. |
-| Scan History | The audit log with filters (verdict, source, mode, domain, date), row selection with a copyable defanged indicator, and CSV/JSON export of the filtered rows. |
+| Scan History | The audit log with filters (verdict, source, mode, domain, date), row selection with a copyable URL, and CSV/JSON export of the filtered rows. |
 | Model Evaluation | Best-model tiles, a side-by-side table of the five models, a metric dot plot, prediction-time and feature-importance charts, the 300-DPI report figures, hypothesis tests, and the live test. |
 | Threat Feeds | Feed health tiles, one card per feed with an on/off switch, update and upload actions, and feed settings. |
 
@@ -207,9 +286,17 @@ Generated with `python -m socguard.features`:
 
 `scope="host"` keeps the 17 features that are meaningful for a host name alone.
 
+## Privacy and safety controls
+
+* **Privacy Guard:** tracking parameters are removed. Values that look like secrets (tokens, e-mail addresses, session IDs) are redacted, and so are user-info and fragments. This happens before a URL is shown, logged or exported. The raw URL is never stored.
+* **No live links:** URLs are shown as plain text (or defanged, if you choose that in the sidebar), never as clickable links. The IOC JSON and the Markdown report are always defanged.
+* **Analyst pivots** (Netcraft, CheckPhish) open an external site and send the root domain only.
+* **Host lookups** are off by default. When on, only the root domain goes to RDAP and DNS.
+* **Custom HTML** in `ui/components.py` is escaped, and Streamlit sanitises it again. The details are in `docs/UI_AUDIT.md`.
+
 ## Things to verify (not tested from the build environment)
 
 - `streamlit.testing` (used in `test_step2.py`) is newer Streamlit API. If that one test fails after a Streamlit upgrade, check the Streamlit docs.
 - The RDAP lookup (`https://rdap.org/domain/<name>`) and the Netcraft pivot URL format could not be reached from the build environment's network. Check both on your own connection before the demo.
-- The CheckPhish pivot links to the site's home page, because I could not confirm a URL format that pre-fills a domain.
-- Tests passed on Linux with Python 3.13 and 3.14; Windows has not been tested yet.
+- The CheckPhish pivot links to the site's home page, because no URL format that pre-fills a domain could be confirmed.
+- Tests passed on Linux with Python 3.13 and 3.14. On Windows with Python 3.14, the earlier 42-test version passed. The current 45 tests, `run.bat` and the redesigned UI have not been run on Windows yet.

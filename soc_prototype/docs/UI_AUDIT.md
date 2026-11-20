@@ -44,7 +44,7 @@ Scope: the Streamlit SOC-Lite app in this folder. The older Flask app at the rep
 
 ## 3. Design system
 
-* `.streamlit/config.toml`: light and dark themes (the viewer picks one in Settings), Inter for UI text and JetBrains Mono for code, with system fallbacks. Telemetry and the Deploy menu are off.
+* `.streamlit/config.toml`: light and dark themes (the viewer picks System, Light or Dark in the ⋮ menu), Inter for UI text and JetBrains Mono for code, with system fallbacks. Telemetry and the developer Deploy button are off.
 * `ui/tokens.css`: CSS custom properties.
   * Status colours: benign `#0ca30c`, review `#fab219`, phishing `#d03b3b`, feed `#6250d6`, stale `#898781`.
   * Accent `#256abf`, type scale, 4 px spacing grid, radii and elevation.
