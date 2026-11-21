@@ -9,5 +9,6 @@ if not exist .venv\Scripts\python.exe (
   .venv\Scripts\python.exe -m pip install --upgrade pip
   .venv\Scripts\python.exe -m pip install -r requirements.txt || (echo Package install failed. & pause & exit /b 1)
 )
-.venv\Scripts\python.exe -m streamlit run app.py
+REM serve.py = app.py plus the browser extension endpoint on the same port
+.venv\Scripts\python.exe -m streamlit run serve.py
 pause

@@ -5,6 +5,8 @@ The end-to-end test trains all five models on a small synthetic sample
 """
 
 import json
+import urllib.error
+import urllib.request
 import os
 
 import numpy as np
@@ -94,6 +96,7 @@ def test_streamlit_app_runs(trained, tmp_path, monkeypatch):
     monkeypatch.setenv("SOCGUARD_FEEDS_CONFIG", str(tmp_path / "feeds.json"))
     monkeypatch.setenv("SOCGUARD_EXT_CONFIG", str(tmp_path / "external_intel.json"))
     monkeypatch.setenv("SOCGUARD_EXT_CACHE", str(tmp_path / "external_cache.json"))
+    monkeypatch.setenv("SOCGUARD_BROWSER_CONFIG", str(tmp_path / "browser_api.json"))
     app_path = os.path.join(os.path.dirname(te.__file__), "app.py")
     for page in ("dashboard", "batch", "history", "evaluation", "feeds"):
         monkeypatch.setenv("SOCGUARD_DEFAULT_PAGE", page)
@@ -175,7 +178,7 @@ def test_app_uses_external_service(trained, tmp_path, monkeypatch):
     monkeypatch.setattr(ei, "_http", fake_http)
     for k, v in {"SOCGUARD_OUTPUTS": trained, "SOCGUARD_DB": tmp_path / "a.db", "SOCGUARD_INTEL_DB": tmp_path / "i.db",
                  "SOCGUARD_FEEDS_CONFIG": tmp_path / "f.json", "SOCGUARD_EXT_CONFIG": tmp_path / "e.json",
-                 "SOCGUARD_EXT_CACHE": tmp_path / "c.json", "SOCGUARD_DEFAULT_PAGE": "test-url"}.items():
+                 "SOCGUARD_EXT_CACHE": tmp_path / "c.json", "SOCGUARD_BROWSER_CONFIG": tmp_path / "b.json", "SOCGUARD_DEFAULT_PAGE": "test-url"}.items():
         monkeypatch.setenv(k, str(v))
     store = ei.ExternalIntel(tmp_path / "e.json", tmp_path / "c.json")
     vt = next(p for p in store.providers() if p.name == "VirusTotal")
@@ -199,7 +202,7 @@ def test_batch_paste_box(trained, tmp_path, monkeypatch):
 
     for k, v in {"SOCGUARD_OUTPUTS": trained, "SOCGUARD_DB": tmp_path / "a.db", "SOCGUARD_INTEL_DB": tmp_path / "i.db",
                  "SOCGUARD_FEEDS_CONFIG": tmp_path / "f.json", "SOCGUARD_EXT_CONFIG": tmp_path / "e.json",
-                 "SOCGUARD_EXT_CACHE": tmp_path / "c.json", "SOCGUARD_DEFAULT_PAGE": "batch"}.items():
+                 "SOCGUARD_EXT_CACHE": tmp_path / "c.json", "SOCGUARD_BROWSER_CONFIG": tmp_path / "b.json", "SOCGUARD_DEFAULT_PAGE": "batch"}.items():
         monkeypatch.setenv(k, str(v))
     at = AppTest.from_file(os.path.join(os.path.dirname(te.__file__), "app.py"), default_timeout=60)
     at.run()
@@ -233,3 +236,58 @@ def test_audit_stores_ml_verdict_and_external(tmp_path):
     con.close()
     connect(old).close()
     assert "external" in all_scans(old).columns
+
+
+@pytest.fixture
+def server(trained, tmp_path):
+    """The real app started with serve.py, on a free port."""
+    import os
+    import socket
+    import subprocess
+    import sys
+    import time
+
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+    cfg = tmp_path / "browser_api.json"
+    from socguard import browser_api as ba
+
+    ba.save_config(cfg, ba.BrowserConfig(token="t" * 24, warn_ml_threshold=0.0))
+    env = {**os.environ, "SOCGUARD_OUTPUTS": str(trained), "SOCGUARD_DB": str(tmp_path / "a.db"),
+           "SOCGUARD_INTEL_DB": str(tmp_path / "i.db"), "SOCGUARD_FEEDS_CONFIG": str(tmp_path / "f.json"),
+           "SOCGUARD_BROWSER_CONFIG": str(cfg)}
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    proc = subprocess.Popen([sys.executable, "-m", "streamlit", "run", "serve.py", "--server.port", str(port),
+                             "--server.headless", "true", "--server.address", "127.0.0.1"],
+                            cwd=root, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    base = f"http://127.0.0.1:{port}/api/soclite"
+    for _ in range(120):
+        try:
+            urllib.request.urlopen(base + "/health", timeout=1).read()
+            break
+        except Exception:
+            time.sleep(0.5)
+    yield "t" * 24, base
+    proc.terminate()
+    proc.wait(timeout=20)
+
+
+def _post(url, body, token):
+    req = urllib.request.Request(url, data=json.dumps(body).encode(), method="POST",
+                                 headers={"Content-Type": "application/json", "X-SOCLite-Token": token})
+    with urllib.request.urlopen(req, timeout=30) as r:
+        return r.status, json.loads(r.read()), dict(r.headers)
+
+
+def test_app_port_serves_extension_routes(server):
+    token, base = server
+    with pytest.raises(urllib.error.HTTPError) as e:
+        _post(base + "/check", {"url": "http://a.example/"}, "wrong")
+    assert e.value.code == 401
+    code, body, headers = _post(base + "/check", {"url": "http://paypal.com.secure-login.xyz/verify"}, token)
+    assert code == 200 and body["checked"] and body["warn"] is True     # warn threshold 0 in this test
+    assert not any(h.lower().startswith("access-control") for h in headers)
+    with urllib.request.urlopen(base + "/health", timeout=5) as r:
+        h = json.loads(r.read())
+    assert h["ok"] and h["token_ok"] is False and h["model"] == ""

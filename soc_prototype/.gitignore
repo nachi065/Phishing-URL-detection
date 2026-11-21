@@ -10,3 +10,5 @@ intel/
 config/feeds.json
 # API keys for the external reputation services: never commit
 config/external_intel.json
+# access token for the browser extension's local service
+config/browser_api.json

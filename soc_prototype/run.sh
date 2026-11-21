@@ -7,4 +7,4 @@ if [ ! -x .venv/bin/python ]; then
   .venv/bin/python -m pip install --upgrade pip
   .venv/bin/python -m pip install -r requirements.txt
 fi
-exec .venv/bin/python -m streamlit run app.py
+exec .venv/bin/python -m streamlit run serve.py   # app.py plus the browser extension endpoint

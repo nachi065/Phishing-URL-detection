@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>SOC-Lite Phishing Guard</title><link rel="stylesheet" href="style.css">
+<style> body { width: 340px; padding: 14px 16px; } .card { margin: 10px 0; } </style></head>
+<body>
+  <div class="row" style="justify-content:space-between">
+    <strong>SOC-Lite Phishing Guard</strong>
+    <span class="badge" id="conn" style="--tone: var(--stale)">checking</span>
+  </div>
+  <p class="muted" id="connText"></p>
+  <div class="card">
+    <div class="muted">This tab</div>
+    <div class="row" style="justify-content:space-between;margin-top:4px">
+      <span class="mono" id="tabHost">-</span><span class="badge" id="tabVerdict" style="--tone: var(--stale)">not checked</span>
+    </div>
+    <div class="muted" id="tabReason" style="margin-top:6px"></div>
+  </div>
+  <div class="row" style="justify-content:space-between">
+    <label class="row"><input type="checkbox" id="paused"> Pause checks</label>
+    <span class="muted" id="stats"></span>
+  </div>
+  <div class="row" style="margin-top:12px">
+    <button id="opts">Settings</button>
+    <button id="untrust" hidden>Stop trusting this domain</button>
+  </div>
+  <script type="module" src="popup.js"></script>
+</body>
+</html>

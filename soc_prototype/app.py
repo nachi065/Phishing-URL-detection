@@ -35,6 +35,7 @@ from dataclasses import asdict
 from socguard.audit import all_scans, build_ioc_report, ioc_json, log_scans, new_batch_id, now_utc
 from socguard.features import (FEATURE_SPECS, HostLookup, brand_impersonation_hits, extract_features, parse_url,
                                risk_factors)
+from socguard import browser_api
 from socguard.external_intel import SETUP, ExternalIntel, summarise
 from socguard.model_io import load_bundle
 from socguard.sanitizer import UnsafeInputError, defang, pivot_links, refang, sanitize_url
@@ -52,6 +53,7 @@ DB_PATH = Path(os.environ.get("SOCGUARD_DB", ROOT / "audit_logs.db"))
 INTEL_DB = Path(os.environ.get("SOCGUARD_INTEL_DB", ROOT / "intel" / "intel.db"))
 FEEDS_CONFIG = Path(os.environ.get("SOCGUARD_FEEDS_CONFIG", ROOT / "config" / "feeds.json"))
 EXT_CONFIG = Path(os.environ.get("SOCGUARD_EXT_CONFIG", ROOT / "config" / "external_intel.json"))
+BROWSER_CONFIG = Path(os.environ.get("SOCGUARD_BROWSER_CONFIG", ROOT / "config" / "browser_api.json"))
 EXT_CACHE = Path(os.environ.get("SOCGUARD_EXT_CACHE", ROOT / "cache" / "external_intel.json"))
 MAX_BATCH_ROWS = 5000
 FEATURE_DESC = {f.name: f.description for f in FEATURE_SPECS}
@@ -738,7 +740,8 @@ def page_history():
                               format_func=lambda v: ui.VERDICT[v]["label"], placeholder="All verdicts")
     sources = f2.multiselect("Decided by", ["ml", "feed", "ml+feed"], format_func=source_text,
                              placeholder="All sources")
-    modes = f3.multiselect("Mode", ["single", "batch"], placeholder="Both")
+    modes = f3.multiselect("Mode", ["single", "batch", "browser"], placeholder="All",
+                           help="browser = pages checked by the browser extension")
     term = f4.text_input("Domain contains", placeholder="e.g. paypal")
     lo, hi = scans["date"].min(), scans["date"].max()
     dates = st.date_input("Date range (UTC)", (lo, hi), min_value=lo, max_value=hi)
@@ -970,6 +973,60 @@ def provider_state(p) -> tuple[str, str, str]:
     return "Ready", "benign", "check"
 
 
+def _service_health(token: str) -> dict | None:
+    import urllib.request
+    try:
+        req = urllib.request.Request(f"http://127.0.0.1:{st.get_option('server.port')}/api/soclite/health",
+                                     headers={"X-SOCLite-Token": token})
+        with urllib.request.urlopen(req, timeout=1.0) as r:
+            return json.loads(r.read())
+    except Exception:
+        return None
+
+
+def browser_extension_section() -> None:
+    ui.section("Browser extension")
+    st.caption("The SOC-Lite Phishing Guard extension (Chrome, Edge, Brave) asks this app about each page you "
+               "open and shows a warning page before a flagged site loads. It uses the app's own port; addresses "
+               "go only to 127.0.0.1, and online reputation services are not used for browsing checks.")
+    cfg = browser_api.load_config(BROWSER_CONFIG)
+    h = _service_health(cfg.token)
+    c1, c2 = st.columns([1, 2], gap="large")
+    with c1:
+        if h is None:
+            st.html(ui.badge("Extension endpoint off", "stale", "minus"))
+            st.caption("The app was started without it. Start the app with run.bat, or "
+                       "`streamlit run serve.py` instead of app.py.")
+        elif h.get("token_ok"):
+            st.html(ui.badge("Extension endpoint on", "benign", "check"))
+            st.caption(f"127.0.0.1:{st.get_option('server.port')}/api/soclite, model {h.get('model', '')}.")
+        else:
+            st.html(ui.badge("Token mismatch", "review", "alert"))
+            st.caption("Restart the app so it reads the current settings file.")
+        st.markdown("**Access token** (paste it into the extension's settings)")
+        st.code(cfg.token, language=None)
+        st.caption("Install: open chrome://extensions (or edge://extensions), switch on Developer mode, click "
+                   "Load unpacked and choose the browser_extension folder. Details in docs/BROWSER_EXTENSION.md.")
+    with c2:
+        with st.form("browser_cfg", border=True):
+            thr = st.slider("Warn on ML-only detections at or above", 0.50, 0.99, float(cfg.warn_ml_threshold),
+                            0.01, help="Threat-feed matches always warn. The model alone has a high false-alarm "
+                                       "rate on popular sites (29.5% in the live test), so a high bar is the "
+                                       "default.")
+            review = st.toggle("Also warn on 'needs review' and lower-score detections", value=cfg.warn_on_review,
+                               help="Shows a softer caution page.")
+            log_all = st.toggle("Log every checked page, not only flagged ones", value=cfg.log_all,
+                                help="Off keeps the audit log from becoming a browsing history.")
+            trusted = st.text_area("Trusted domains (one per line, never checked)",
+                                   "\n".join(cfg.trusted_domains), height=90)
+            if st.form_submit_button("Save extension settings", type="primary", icon=":material/save:"):
+                cfg.warn_ml_threshold, cfg.warn_on_review, cfg.log_all = float(thr), bool(review), bool(log_all)
+                cfg.trusted_domains = sorted({d.strip().lower().lstrip(".") for d in trusted.splitlines()
+                                              if d.strip()})
+                browser_api.save_config(BROWSER_CONFIG, cfg)
+                st.success("Saved. Applies from the next page you open.")
+
+
 def page_feeds():
     ui.page_header("Threat Intelligence", "Two kinds of sources sit next to the ML score. Free feeds are list "
                    "files downloaded to this computer and matched offline. API integrations ask an online "
@@ -1092,6 +1149,8 @@ def page_feeds():
                     else:
                         st.success(f"{p.name} answered: {r.summary} The service is ready.",
                                    icon=":material/check_circle:")
+
+    browser_extension_section()
 
     ui.section("Update feeds")
     names = [f.name for f in intel_store.feeds()]

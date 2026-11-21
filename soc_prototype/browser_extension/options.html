@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>SOC-Lite Phishing Guard settings</title><link rel="stylesheet" href="style.css">
+<style> main { max-width: 640px; margin: 32px auto; padding: 0 20px; } label { display:block; margin: 14px 0 6px; font-weight: 600; } </style></head>
+<body>
+<main>
+  <h1>SOC-Lite Phishing Guard</h1>
+  <p class="muted">The extension asks the SOC-Lite app on this computer (127.0.0.1:8501) about each page you open, and shows a warning page before a flagged site loads. Page addresses go only to your own computer.</p>
+  <div class="card">
+    <strong>1. Start the app</strong>
+    <p class="muted">In the <span class="mono">soc_prototype</span> folder, double-click <span class="mono">run.bat</span> (or run <span class="mono">.venv\Scripts\python -m streamlit run serve.py</span>). Open <em>Threat Intelligence</em>, section <em>Browser extension</em>, and copy the access token.</p>
+    <strong>2. Paste the token</strong>
+    <label for="token">Access token</label>
+    <input type="password" id="token" autocomplete="off" spellcheck="false">
+    <div class="row" style="margin-top:12px">
+      <button class="primary" id="save">Save and test</button>
+      <span id="status" class="muted" role="status"></span>
+    </div>
+  </div>
+  <div class="card">
+    <strong>Trusted domains</strong>
+    <p class="muted">Pages on these domains (and their subdomains) are never checked. Add one from the warning page with "Trust this domain".</p>
+    <div id="trusted" class="mono"></div>
+    <button id="clear" style="margin-top:10px">Remove all trusted domains</button>
+  </div>
+</main>
+<script type="module" src="options.js"></script>
+</body>
+</html>

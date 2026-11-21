@@ -6,7 +6,7 @@ Capstone project (DCA3202). The project trains and compares five machine-learnin
 
 | Folder | App | Status |
 |---|---|---|
-| [`soc_prototype/`](soc_prototype/README.md) | **SOC-Lite Phishing URL Analyst** (Streamlit) | **Current build (November 2026).** Six pages: Dashboard, Test a URL, Batch Scanner, Scan History, Model Evaluation and Threat Intelligence. It has a leak-free domain-grouped benchmark with hypothesis tests, an exact per-URL score breakdown (TreeSHAP), threat-intel feeds, optional API reputation checks (VirusTotal, Safe Browsing, URLhaus, AbuseIPDB, PhishTank), a privacy guard and a SQLite audit log. 58 offline tests. |
+| [`soc_prototype/`](soc_prototype/README.md) | **SOC-Lite Phishing URL Analyst** (Streamlit) | **Current build (November 2026).** Six pages: Dashboard, Test a URL, Batch Scanner, Scan History, Model Evaluation and Threat Intelligence. It has a leak-free domain-grouped benchmark with hypothesis tests, an exact per-URL score breakdown (TreeSHAP), threat-intel feeds, optional API reputation checks (VirusTotal, Safe Browsing, URLhaus, AbuseIPDB, PhishTank), a browser extension that warns before a flagged page opens, a privacy guard and a SQLite audit log. 64 offline tests. |
 | repository root | **PhishGuard** (Flask) | First prototype (October 2026). It is kept for reference and documented below. |
 
 ### Start the current app (SOC-Lite)
@@ -17,7 +17,7 @@ You need Python 3.12 or newer. On Windows, open `soc_prototype` and double-click
 cd soc_prototype
 py -m venv .venv
 .venv\Scripts\python -m pip install -r requirements.txt
-.venv\Scripts\python -m streamlit run app.py
+.venv\Scripts\python -m streamlit run serve.py
 ```
 
 The app opens at http://localhost:8501. The trained model and benchmark results are committed, so no training is needed. Full instructions are in [`soc_prototype/README.md`](soc_prototype/README.md): updating an existing copy, a demo walkthrough, troubleshooting, method and results. The UI audit and design system are in [`soc_prototype/docs/UI_AUDIT.md`](soc_prototype/docs/UI_AUDIT.md).

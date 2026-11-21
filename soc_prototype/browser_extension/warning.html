@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Warning: possible phishing site</title>
+<link rel="stylesheet" href="style.css">
+<style>
+  main { max-width: 680px; margin: 8vh auto; padding: 0 20px; }
+  .banner { border-left: 6px solid var(--tone); padding: 18px 20px; border-radius: 12px;
+            background: color-mix(in srgb, var(--tone) 10%, transparent); }
+  .icon { font-size: 34px; line-height: 1; color: var(--tone); }
+  h1 { font-size: 26px; margin: 6px 0; }
+  dl { display: grid; grid-template-columns: max-content 1fr; gap: 6px 16px; margin: 0; }
+  dt { color: var(--muted); }
+  dd { margin: 0; }
+  .actions { margin-top: 20px; }
+</style>
+</head>
+<body>
+<main>
+  <section class="banner" id="banner" role="alert" style="--tone: var(--phish)">
+    <div class="icon" aria-hidden="true">&#x2715;</div>
+    <h1 id="title">This page may be a phishing site</h1>
+    <p id="lead">SOC-Lite on your computer flagged this address before it opened. Don't enter passwords, card numbers or personal details here.</p>
+  </section>
+  <div class="card">
+    <dl>
+      <dt>Address</dt><dd class="mono" id="url"></dd>
+      <dt>Domain</dt><dd class="mono" id="dom"></dd>
+      <dt>Why</dt><dd id="reason"></dd>
+      <dt>ML score</dt><dd id="score"></dd>
+      <dt>Decided by</dt><dd id="src"></dd>
+    </dl>
+  </div>
+  <div class="row actions">
+    <button class="primary" id="leave">Leave this site</button>
+    <button id="once">Continue once</button>
+    <button id="trust">Trust this domain</button>
+  </div>
+  <p class="muted" style="margin-top:18px">The address was checked as text by the SOC-Lite app on your computer; nothing was downloaded from it. The ML model can be wrong, so use "Trust this domain" for sites you know are genuine.</p>
+</main>
+<script type="module" src="warning.js"></script>
+</body>
+</html>
