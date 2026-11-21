@@ -23,6 +23,22 @@ a fraction of a second before the warning replaces it. A browser extension canno
 navigation while it waits for an answer from another program, so this is a limit of the
 approach (Manifest V3 removed blocking web requests for ordinary extensions).
 
+## Badges and "Analyze in SOC-Lite"
+
+* **Red "!"**: confirmed phishing or malicious (threat-feed match, or ML score at or above
+  the warning bar). The warning page is shown.
+* **Amber "?"**: suspicious (needs review, or an ML phishing verdict below the warning
+  bar). The page opens normally; the badge tells you to be careful.
+* **Analyze in SOC-Lite** (on the warning page, and in the popup for any web page,
+  highlighted when the tab is suspicious) hands the URL to the app and opens *Test a URL*
+  with the full analysis already run: verdict, score separation, signals and the score
+  breakdown, the same as a manual test.
+  * The extension posts the URL to `/api/soclite/handoff` with the token and gets a
+    one-time id that expires after 10 minutes. The app opens at
+    `/test-url?scan=<id>`, so the URL never appears in the app's address bar and a web
+    page cannot start an analysis (it has no token).
+  * The app analyses the address as text; the page itself is not opened.
+
 ## When it warns
 
 | Result from the app | Default |
@@ -71,6 +87,8 @@ script format).
 
 * Loaded unpacked in the pre-installed Chromium (Playwright, new headless mode) against
   `serve.py`: a flagged address was replaced by the warning page, *Continue once* opened
-  it without a second warning, and the popup and settings pages showed *Connected*. The
+  it without a second warning, and the popup and settings pages showed *Connected*. A
+  suspicious result below the bar gave the amber "?" badge, a confirmed one the red "!",
+  and *Analyze in SOC-Lite* opened *Test a URL* with the verdict already shown. The
   test address used the reserved `.invalid` domain, so no real site was contacted.
 * Not yet tried in desktop Chrome or Edge on Windows.

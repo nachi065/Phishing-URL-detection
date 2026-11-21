@@ -370,7 +370,24 @@ def _run_inspection(raw: str) -> None:
     st.session_state["inspect_entry"] = entry
 
 
+def _take_extension_handoff() -> None:
+    """?scan=<id> from the browser extension's "Analyze in SOC-Lite": fill in the URL and run it."""
+    hid = st.query_params.get("scan")
+    if not hid:
+        return
+    del st.query_params["scan"]
+    url = browser_api.take_handoff(hid)
+    if url is None:
+        st.warning("This analysis link has expired or was already used. Click Analyze in SOC-Lite again.",
+                   icon=":material/link_off:")
+        return
+    st.session_state["url_input"] = url
+    st.session_state["run_url"] = url
+    st.session_state["from_extension"] = True
+
+
 def page_inspect():
+    _take_extension_handoff()
     ui.page_header("Test a URL", "Paste one URL, or pick a sample. It is analysed as text only and is never "
                    "opened, fetched or rendered. Defanged input (hxxp, [.]) is accepted.", "URL inspector")
     st.pills("Samples (text only, never opened)", list(PRESETS), key="preset", on_change=_use_preset,
@@ -384,6 +401,9 @@ def page_inspect():
         st.session_state["run_url"] = st.session_state["url_input"].strip()
     if st.session_state.get("run_url"):
         _run_inspection(st.session_state.pop("run_url"))
+    if st.session_state.pop("from_extension", False):
+        st.info("Sent from the browser extension. The page was not opened; only its address is analysed.",
+                icon=":material/extension:")
     entry = st.session_state.get("inspect_entry")
     if not entry:
         st.caption("Results appear here: final verdict, ML score, threat-feed evidence and the full score "

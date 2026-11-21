@@ -1,4 +1,4 @@
-import { health, hostOf, isTrusted, settings } from "./common.js";
+import { analyzeInApp, health, hostOf, isTrusted, settings } from "./common.js";
 
 const $ = (id) => document.getElementById(id);
 const VERDICT = { phishing: ["Phishing", "--phish"], review: ["Needs review", "--review"], benign: ["Looks safe", "--benign"] };
@@ -27,8 +27,19 @@ function badge(el, text, tone) { el.textContent = text; el.style.setProperty("--
     const [t, tone] = VERDICT[last.result.verdict] || ["Unknown", "--stale"];
     badge($("tabVerdict"), t, tone);
     $("tabReason").textContent = `${(last.result.probability * 100).toFixed(1)}% ML score. ${last.result.reason || ""}`;
+    if (last.result.verdict !== "benign") $("analyze").classList.add("primary");
   } else if (last?.result && !last.result.checked) {
     $("tabReason").textContent = last.result.reason || "";
+  }
+
+  // Any web page can be sent to the app for the full analysis; highlighted when suspicious.
+  if (h?.token_ok && /^https?:/i.test(tab?.url || "")) {
+    $("analyze").hidden = false;
+    $("analyze").addEventListener("click", async () => {
+      const r = await analyzeInApp(tab.url, s.token);
+      if (r.error) $("analyzeMsg").textContent = "Could not hand over the URL (" + r.error + ").";
+      else window.close();
+    });
   }
 
   $("paused").addEventListener("change", (e) => chrome.storage.local.set({ paused: e.target.checked }));

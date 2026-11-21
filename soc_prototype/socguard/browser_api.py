@@ -168,3 +168,35 @@ def build_checker(root: str | Path) -> Checker:
                         config_path=os.environ.get("SOCGUARD_FEEDS_CONFIG", root / "config" / "feeds.json"))
     return Checker(load_bundle(outputs / "models"), intel, os.environ.get("SOCGUARD_DB", root / "audit_logs.db"),
                    os.environ.get("SOCGUARD_BROWSER_CONFIG", root / "config" / "browser_api.json"))
+
+
+# ---------------------------------------------------------------- hand-off to the app
+# "Analyze in SOC-Lite" in the extension posts the page URL (with the token) and gets a
+# one-time id; it then opens the app's Test a URL page with ?scan=<id>. The URL itself
+# never appears in the app's address bar, and a web page cannot start an analysis
+# because it has no token. Ids expire after 10 minutes and work once.
+HANDOFF_TTL_S = 600
+_handoffs: dict[str, tuple[float, str]] = {}
+_handoff_lock = threading.Lock()
+
+
+def create_handoff(url: str) -> str:
+    url = (url or "").strip()
+    if not url.lower().startswith(("http://", "https://")) or len(url) > 4096:
+        raise ValueError("only http(s) URLs up to 4096 characters")
+    now = time.time()
+    hid = secrets.token_urlsafe(16)
+    with _handoff_lock:
+        for k in [k for k, (t, _) in _handoffs.items() if now - t > HANDOFF_TTL_S]:
+            del _handoffs[k]
+        _handoffs[hid] = (now, url)
+    return hid
+
+
+def take_handoff(hid: str) -> str | None:
+    """Return the URL for a hand-off id once; None if unknown or expired."""
+    with _handoff_lock:
+        item = _handoffs.pop(str(hid or ""), None)
+    if item is None or time.time() - item[0] > HANDOFF_TTL_S:
+        return None
+    return item[1]

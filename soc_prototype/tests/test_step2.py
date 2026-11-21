@@ -291,3 +291,29 @@ def test_app_port_serves_extension_routes(server):
     with urllib.request.urlopen(base + "/health", timeout=5) as r:
         h = json.loads(r.read())
     assert h["ok"] and h["token_ok"] is False and h["model"] == ""
+    with pytest.raises(urllib.error.HTTPError) as e:
+        _post(base + "/handoff", {"url": "http://a.example/"}, "wrong")
+    assert e.value.code == 401
+    code, body, _ = _post(base + "/handoff", {"url": "http://a.example/x"}, token)
+    assert code == 200 and body["path"].startswith("/test-url?scan=")
+
+
+def test_inspect_page_runs_extension_handoff(trained, tmp_path, monkeypatch):
+    """/test-url?scan=<id> fills in the handed-over URL and analyses it once."""
+    from streamlit.testing.v1 import AppTest
+
+    from socguard import browser_api as ba
+
+    for k, v in {"SOCGUARD_OUTPUTS": trained, "SOCGUARD_DB": tmp_path / "a.db", "SOCGUARD_INTEL_DB": tmp_path / "i.db",
+                 "SOCGUARD_FEEDS_CONFIG": tmp_path / "f.json", "SOCGUARD_EXT_CONFIG": tmp_path / "e.json",
+                 "SOCGUARD_EXT_CACHE": tmp_path / "c.json", "SOCGUARD_BROWSER_CONFIG": tmp_path / "b.json",
+                 "SOCGUARD_DEFAULT_PAGE": "test-url"}.items():
+        monkeypatch.setenv(k, str(v))
+    hid = ba.create_handoff("http://paypal.com.secure-login.xyz/verify?email=a@b.com")
+    at = AppTest.from_file(os.path.join(os.path.dirname(te.__file__), "app.py"), default_timeout=60)
+    at.query_params["scan"] = hid
+    at.run()
+    assert not at.exception
+    res = at.session_state["inspect_entry"]["res"]
+    assert res["safe_url"] == "http://paypal.com.secure-login.xyz/verify?email=REDACTED"
+    assert ba.take_handoff(hid) is None

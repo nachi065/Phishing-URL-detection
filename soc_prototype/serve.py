@@ -7,6 +7,7 @@ port as the app (8501 by default):
 
     GET  /api/soclite/health   is the service up, does the token match
     POST /api/soclite/check    {"url": ...} -> verdict and whether to warn
+    POST /api/soclite/handoff  {"url": ...} -> one-time id; /test-url?scan=<id> analyses it
 
 Both need the access token from config/browser_api.json in the
 X-SOCLite-Token header (the app's Threat Intelligence page shows it). No CORS
@@ -74,7 +75,24 @@ async def check(request: Request) -> JSONResponse:
     return _json(await run_in_threadpool(c.check, url))
 
 
+async def handoff(request: Request) -> JSONResponse:
+    """One-time id for opening this URL in Test a URL (the extension's "Analyze in SOC-Lite")."""
+    c = await run_in_threadpool(checker)
+    if not _token_ok(request, c):
+        return _json({"error": "missing or wrong token"}, 401)
+    raw = await request.body()
+    if not raw or len(raw) > browser_api.MAX_BODY:
+        return _json({"error": "bad request size"}, 400)
+    try:
+        import json
+        hid = browser_api.create_handoff(str(json.loads(raw).get("url", "")))
+    except (ValueError, AttributeError) as exc:
+        return _json({"error": str(exc)}, 400)
+    return _json({"id": hid, "path": f"/test-url?scan={hid}"})
+
+
 app = st.App(ROOT / "app.py", routes=[
     Route("/api/soclite/health", health, methods=["GET"]),
     Route("/api/soclite/check", check, methods=["POST"]),
+    Route("/api/soclite/handoff", handoff, methods=["POST"]),
 ])

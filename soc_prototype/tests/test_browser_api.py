@@ -66,3 +66,11 @@ def test_trusted_domain_and_reload(tmp_path):
     ba.save_config(tmp_path / "browser_api.json", cfg)
     c._mtime = -1  # force reload regardless of file-system time resolution
     assert c.check("https://login.example.com/")["trusted"]
+
+
+def test_handoff_is_one_time_and_validated():
+    hid = ba.create_handoff("https://login.example.com/a?x=1")
+    assert ba.take_handoff(hid) == "https://login.example.com/a?x=1"
+    assert ba.take_handoff(hid) is None and ba.take_handoff("nope") is None
+    with pytest.raises(ValueError):
+        ba.create_handoff("javascript:alert(1)")

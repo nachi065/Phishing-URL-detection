@@ -10,7 +10,7 @@ This folder is the current build of the project: a self-contained codebase with 
 * the five-model benchmark with hypothesis tests and 300-DPI report charts;
 * threat-intel feeds;
 * a multipage Streamlit app: Dashboard, Test a URL, Batch Scanner, Scan History, Model Evaluation and Threat Intelligence, with light and dark themes;
-* 64 offline tests.
+* 66 offline tests.
 
 The app works on the text of a URL only. It never opens, fetches or renders a submitted URL.
 
@@ -32,7 +32,7 @@ py -m venv .venv
 
 `serve.py` starts the app plus the browser extension's check route on the same port. `streamlit run app.py` also works, without that route.
 
-`.venv\Scripts\python -m pytest -q` runs the 64 offline tests (about a minute). In PowerShell, the same commands work.
+`.venv\Scripts\python -m pytest -q` runs the 66 offline tests (about a minute). In PowerShell, the same commands work.
 
 **macOS / Linux:** run `./run.sh`, or:
 
@@ -129,7 +129,7 @@ soc_prototype/
 With the virtual environment active (`.venv\Scripts\activate` in Command Prompt, `.venv\Scripts\Activate.ps1` in PowerShell, `source .venv/bin/activate` on macOS/Linux):
 
 ```bat
-python -m pytest                                  # 64 offline tests (about 1 minute)
+python -m pytest                                  # 66 offline tests (about 1 minute)
 python -m socguard.sanitizer                      # demo of the Privacy Guard
 python -m socguard.features                       # prints the feature table + a demo
 python -m socguard.data_pipeline --sample         # synthetic data -> data/processed/
@@ -300,7 +300,7 @@ Generated with `python -m socguard.features`:
 
 ## Browser extension (browser_extension/, serve.py)
 
-The SOC-Lite Phishing Guard extension asks the running app about each page you open and shows a warning page before a flagged site loads. It uses the app's own port (8501) through `serve.py`, sends addresses only to 127.0.0.1, and needs the access token shown on the *Threat Intelligence* page. By default it warns on threat-feed matches and ML scores of 0.90 or more. Install steps, the warning policy and its limits are in [docs/BROWSER_EXTENSION.md](docs/BROWSER_EXTENSION.md).
+The SOC-Lite Phishing Guard extension asks the running app about each page you open and shows a warning page before a flagged site loads. It uses the app's own port (8501) through `serve.py`, sends addresses only to 127.0.0.1, and needs the access token shown on the *Threat Intelligence* page. By default it warns on threat-feed matches and ML scores of 0.90 or more (red badge and warning page); suspicious pages get an amber badge. *Analyze in SOC-Lite* opens Test a URL with the full analysis for the current page. Install steps, the warning policy and its limits are in [docs/BROWSER_EXTENSION.md](docs/BROWSER_EXTENSION.md).
 
 ## External reputation services (socguard/external_intel.py)
 
@@ -313,4 +313,4 @@ Optional online checks next to the ML score: VirusTotal, Google Safe Browsing, U
 - `streamlit.testing` (used in `test_step2.py`) is newer Streamlit API. If that one test fails after a Streamlit upgrade, check the Streamlit docs.
 - The RDAP lookup (`https://rdap.org/domain/<name>`) and the Netcraft pivot URL format could not be reached from the build environment's network. Check both on your own connection before the demo.
 - The CheckPhish pivot links to the site's home page, because no URL format that pre-fills a domain could be confirmed.
-- Tests passed on Linux with Python 3.13 and 3.14. On Windows with Python 3.14, the earlier 42-test version passed. The current 64 tests, `run.bat` and the redesigned UI have not been run on Windows yet.
+- Tests passed on Linux with Python 3.13 and 3.14. On Windows with Python 3.14, the earlier 42-test version passed. The current 66 tests, `run.bat` and the redesigned UI have not been run on Windows yet.

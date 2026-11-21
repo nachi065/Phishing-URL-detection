@@ -1,4 +1,4 @@
-import { hostOf } from "./common.js";
+import { analyzeInApp, hostOf, setBadge, settings } from "./common.js";
 
 const q = new URLSearchParams(location.search);
 const url = q.get("u") || "";
@@ -20,6 +20,14 @@ if (q.get("level") === "caution") {
   document.getElementById("title").textContent = "This page needs caution";
 }
 
+// Chrome resets the badge when this page loads, so set it here as well.
+chrome.tabs.getCurrent().then((t) => t && setBadge(t.id, q.get("level") === "caution" ? "amber" : "red"));
+
+document.getElementById("analyze").addEventListener("click", async () => {
+  const r = await analyzeInApp(url, (await settings()).token);
+  if (r.error) document.getElementById("analyzeMsg").textContent =
+    r.error === "offline" ? "The SOC-Lite app is not running." : "Could not hand over the URL (" + r.error + ").";
+});
 document.getElementById("leave").addEventListener("click", async () => {
   const tab = await chrome.tabs.getCurrent();
   await chrome.tabs.update(tab.id, { url: "chrome://newtab/" });
