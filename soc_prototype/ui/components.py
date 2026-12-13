@@ -25,7 +25,8 @@ VERDICT = {
     "error":    {"label": "Invalid", "long": "Invalid input", "tone": "error", "icon": "minus"},
 }
 SOURCE = {"ml": "ML model", "feed": "Threat feed", "ml+feed": "ML + popular-site list",
-          "external": "External reputation service", "ml+external": "ML + external reputation service"}
+          "external": "External reputation service", "ml+external": "ML + external reputation service",
+          "ml+age": "ML + domain age"}
 # Status of one external reputation check -> (badge text, tone, icon)
 EXTERNAL_STATUS = {"malicious": ("Malicious", "phishing", "x-octagon"),
                    "suspicious": ("Suspicious", "review", "alert"),

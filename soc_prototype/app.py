@@ -145,9 +145,12 @@ def get_lookup():
 
 
 # ================================================================ analysis (backend wiring)
-def analyse(urls: list[str], bundle, threshold: float, intel: ThreatIntel | None = None) -> list[dict]:
+def analyse(urls: list[str], bundle, threshold: float, intel: ThreatIntel | None = None,
+            age_lookup: HostLookup | None = None) -> list[dict]:
     """Sanitise and score many URLs, then combine the ML score with local
-    threat-feed matches (if intel is given). Invalid inputs get verdict 'error'.
+    threat-feed matches (if intel is given) and the registered domain's age (if
+    age_lookup is given; only domains the model flags are looked up, once
+    each). Invalid inputs get verdict 'error'.
 
     Defanged input (hxxp, [.]) is refanged before scoring, because the model and
     the URL parser need the real characters. Nothing is fetched either way."""
@@ -175,12 +178,19 @@ def analyse(urls: list[str], bundle, threshold: float, intel: ThreatIntel | None
                 rows[i].update(verdict="error", error=str(exc))
         if valid_urls:
             probs = bundle.predict_proba(valid_urls)
+            ages: dict[str, int] = {}
+            if age_lookup is not None:
+                ages = age_lookup.domain_ages(
+                    rows[i]["root_domain"] for i, p in zip(valid, probs) if p >= threshold)
             for i, u, p in zip(valid, valid_urls, probs):
                 rows[i]["phishing_probability"] = round(float(p), 4)
                 rows[i]["ml_verdict"] = "phishing" if p >= threshold else "benign"
                 rows[i]["risk_factors"] = [r["message"] for r in risk_factors(u)]
                 matches = intel.lookup(u) if intel is not None else []
-                fused = combine(float(p), threshold, matches, u)
+                age = ages.get(str(rows[i]["root_domain"]).lower().strip("."))
+                if age is not None:
+                    rows[i]["domain_age_days"] = age
+                fused = combine(float(p), threshold, matches, u, domain_age_days=age)
                 rows[i].update(verdict=fused["verdict"], verdict_source=fused["source"],
                                intel_reason=fused["reason"], intel_matches=matches)
     return rows
@@ -351,6 +361,12 @@ with st.sidebar:
         help="Plain text shows the real URL (https://, dots) but never as a clickable link. Defanged shows "
              "hxxp:// and [.] so a copied URL cannot be opened by accident. Either way the URL is the "
              "privacy-stripped version.") or "Plain text"
+    use_age = st.toggle(
+        "Domain-age check (RDAP)", value=True, key="use_age",
+        help="When the model flags a URL, asks the public RDAP registry service when its registered "
+             "domain was created (only the domain name is sent, 2 s timeout, cached). A domain older than "
+             "one year gets Needs review instead of Phishing, because most phishing domains are days or "
+             "weeks old. Free-hosting and shortener domains are excluded. Off = ML score alone.")
     use_lookup = st.toggle(
         "Host lookups (RDAP age, DNS A/MX)", value=False,
         help="Sends only the root domain to RDAP and your DNS resolver, 2 s timeout, cached. "
@@ -392,7 +408,7 @@ def _use_preset() -> None:
 
 
 def _run_inspection(raw: str) -> None:
-    res = analyse([raw], bundle, threshold, intel)[0]
+    res = analyse([raw], bundle, threshold, intel, get_lookup() if use_age else None)[0]
     entry = {"res": res, "raw": raw, "threshold": threshold, "intel_on": intel is not None,
              "external_on": intel is not None and bool(ext_store.ready())}
     if res["verdict"] != "error":
@@ -743,7 +759,7 @@ def page_batch():
             st.warning(f"{len(urls):,} URLs found. Only the first {MAX_BATCH_ROWS:,} are scanned.")
             urls, labels = urls[:MAX_BATCH_ROWS], (labels[:MAX_BATCH_ROWS] if labels else None)
         with st.spinner(f"Scoring {len(urls):,} URLs..."):
-            results = analyse(urls, bundle, threshold, intel)
+            results = analyse(urls, bundle, threshold, intel, get_lookup() if use_age else None)
         batch_id = new_batch_id()
         log_scans(DB_PATH, results, batch_id=batch_id, mode="batch",
                   model_name=sch["model_name"], model_scope=sch["scope"], threshold=threshold)
@@ -798,7 +814,7 @@ def page_history():
     f1, f2, f3, f4 = st.columns([1.3, 1.3, 1, 1.4])
     verdicts = f1.multiselect("Verdict", ["phishing", "review", "benign", "error"],
                               format_func=lambda v: ui.VERDICT[v]["label"], placeholder="All verdicts")
-    sources = f2.multiselect("Decided by", ["ml", "feed", "ml+feed"], format_func=source_text,
+    sources = f2.multiselect("Decided by", ["ml", "feed", "ml+feed", "ml+age", "external", "ml+external"], format_func=source_text,
                              placeholder="All sources")
     modes = f3.multiselect("Mode", ["single", "batch", "browser"], placeholder="All",
                            help="browser = pages checked by the browser extension")

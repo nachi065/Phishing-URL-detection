@@ -1,13 +1,13 @@
 # Benchmark (host features)
 
-Training rows: 18,775 | Test rows: 46,938 | Features: 17 | CV: 5-fold stratified, domain-grouped | Imbalance handling: class_weight | Seed: 42
+Training rows: 19,978 | Test rows: 54,938 | Features: 17 | CV: 5-fold stratified, domain-grouped | Imbalance handling: class_weight | Seed: 42
 
 | Model | CV Recall | CV F1 | CV F2 | CV ROC-AUC | Test Accuracy | Test Precision | Test Recall | Test F1 | Test ROC-AUC | Latency ms/URL (single, end-to-end) | Latency ms/URL (batch, model only) | Fit time s |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|
-| Logistic Regression | 0.6807 ± 0.0839 | 0.7787 ± 0.0588 | 0.7165 | 0.8454 | 0.8367 | 0.9159 | 0.6783 | 0.7794 | 0.846 | 3.083 | 0.0005 | 0.06 |
-| Decision Tree | 0.6731 ± 0.0851 | 0.7747 ± 0.0595 | 0.71 | 0.8407 | 0.8082 | 0.907 | 0.6119 | 0.7308 | 0.8161 | 2.005 | 0.0002 | 0.02 |
-| Random Forest | 0.6832 ± 0.0825 | 0.7800 ± 0.0551 | 0.7185 | 0.8455 | 0.8135 | 0.9166 | 0.6179 | 0.7382 | 0.8475 | 93.803 | 0.0071 | 1.22 |
-| SVM (RBF) | 0.6736 ± 0.0841 | 0.7793 ± 0.0587 | 0.7119 | 0.8444 | 0.8391 | 0.9344 | 0.6688 | 0.7796 | 0.8392 | 4.552 | 0.2586 | 30.95 |
-| XGBoost | 0.6844 ± 0.0826 | 0.7823 ± 0.0561 | 0.7201 | 0.8506 | 0.8394 | 0.9214 | 0.6806 | 0.7829 | 0.8552 | 3.378 | 0.0012 | 0.23 |
+| Logistic Regression | 0.5715 ± 0.1526 | 0.6894 ± 0.1071 | 0.6123 | 0.8055 | 0.8134 | 0.8952 | 0.5511 | 0.6822 | 0.7966 | 1.892 | 0.0002 | 0.04 |
+| Decision Tree | 0.5857 ± 0.1465 | 0.6982 ± 0.1019 | 0.6249 | 0.8014 | 0.814 | 0.8894 | 0.5574 | 0.6853 | 0.8017 | 2.004 | 0.0002 | 0.03 |
+| Random Forest | 0.6168 ± 0.1376 | 0.7068 ± 0.0860 | 0.6488 | 0.8264 | 0.8126 | 0.8464 | 0.5916 | 0.6964 | 0.8198 | 87.114 | 0.0066 | 1.17 |
+| SVM (RBF) | 0.5599 ± 0.1604 | 0.6969 ± 0.1144 | 0.6063 | 0.8139 | 0.8187 | 0.954 | 0.5265 | 0.6785 | 0.7923 | 3.128 | 0.2622 | 38.25 |
+| XGBoost | 0.6071 ± 0.1417 | 0.7079 ± 0.0871 | 0.6426 | 0.8251 | 0.8173 | 0.8685 | 0.5861 | 0.6999 | 0.8219 | 3.051 | 0.0008 | 0.18 |
 
 CV values are mean ± standard deviation over folds. Test values come from the untouched hold-out set (threshold 0.5). Latency was measured on the build machine and will differ on other hardware.

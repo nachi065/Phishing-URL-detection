@@ -41,6 +41,7 @@ import json
 import math
 import re
 import socket
+import threading
 import time
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
@@ -472,6 +473,7 @@ class HostLookup:
         self.ttl = ttl_days * 86400
         self._cache: dict = {}
         self._dns_ok: bool | None = None
+        self._lock = threading.Lock()   # domain_ages() runs lookups in threads
         if self.cache_path.exists():
             try:
                 self._cache = json.loads(self.cache_path.read_text(encoding="utf-8"))
@@ -495,6 +497,41 @@ class HostLookup:
         self._cache[d] = {**res, "_ts": time.time()}
         self._save()
         return res
+
+    def domain_age(self, root_domain: str) -> int:
+        """Domain age in days from RDAP only (no DNS query), cached; -1 if unknown.
+
+        Used by the verdict rule (threat_intel.combine). Only the registered
+        domain goes to the RDAP service; the site itself is never contacted.
+        Unknown answers are cached for one hour only, so a network hiccup does
+        not hide the age for a week."""
+        d = root_domain.lower().strip(".")
+        if not self.enabled or not d or _ip_version(d):
+            return -1
+        hit = self._cache.get(d)
+        if hit and time.time() - hit.get("_ts", 0) < self.ttl and hit.get("domain_age_days", -1) >= 0:
+            return int(hit["domain_age_days"])
+        age_hit = self._cache.get("age:" + d)
+        if age_hit:
+            fresh = self.ttl if age_hit["days"] >= 0 else 3600
+            if time.time() - age_hit.get("_ts", 0) < fresh:
+                return int(age_hit["days"])
+        days = self._domain_age(d)
+        with self._lock:
+            self._cache["age:" + d] = {"days": days, "_ts": time.time()}
+            self._save()
+        return days
+
+    def domain_ages(self, root_domains, max_domains: int = 200, workers: int = 8) -> dict[str, int]:
+        """Ages for many registered domains, each looked up once, in parallel.
+        Domains beyond max_domains get -1 (unknown) so a large batch cannot hang."""
+        uniq = list(dict.fromkeys(d.lower().strip(".") for d in root_domains if d))
+        todo, rest = uniq[:max_domains], uniq[max_domains:]
+        out = {d: -1 for d in rest}
+        if todo:
+            with ThreadPoolExecutor(max_workers=workers) as ex:
+                out.update(zip(todo, ex.map(self.domain_age, todo)))
+        return out
 
     def _save(self) -> None:
         try:

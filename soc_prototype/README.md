@@ -88,7 +88,7 @@ cd soc_prototype
 6. **Dashboard:** the totals and charts now include the demo scans.
 7. **Model Evaluation:** the five-model comparison, charts, hypothesis tests and the live test against current feeds.
 
-Sidebar settings: *Scoring* (Hybrid uses the feeds and the ML model; ML only ignores the feeds), *Decision threshold*, *Show URLs as* (plain text or defanged) and *Host lookups* (off by default). The theme is chosen in the menu at the top right (⋮): System, Light or Dark.
+Sidebar settings: *Scoring* (Hybrid uses the feeds and the ML model; ML only ignores the feeds), *Decision threshold*, *Show URLs as* (plain text or defanged), *Domain-age check* (on by default, see the verdict policy) and *Host lookups* (off by default). The theme is chosen in the menu at the top right (⋮): System, Light or Dark.
 
 ## Troubleshooting
 
@@ -165,7 +165,12 @@ python -m socguard.data_pipeline --openphish data/raw/feed.txt --tranco data/raw
 
 # PhiUSIIL alone (if the live feeds are not available)
 python -m socguard.data_pipeline --phiusiil data/raw/PhiUSIIL_Phishing_URL_Dataset.csv --phiusiil-as-main
+
+# What the committed run used: PhiUSIIL + legitimate sub-domain hosts from the Umbrella top 200,000
+python -m socguard.data_pipeline --phiusiil data/raw/PhiUSIIL_Phishing_URL_Dataset.csv --phiusiil-as-main --legit-hosts data/raw/top-1m.csv.zip
 ```
+
+`--legit-hosts` adds up to 40,000 legitimate host names that have a real sub-domain (`crm.example.com`), at most 3 per registered domain, without IP addresses, shorteners, free-hosting platforms or any domain labelled phishing elsewhere (`--legit-hosts-limit`, `--legit-hosts-top`). Why: see *Sub-domain bias* below.
 
 The Cisco Umbrella list (`rank,domain`, zipped) can be passed to `--tranco` because it has the same layout. Check each source's terms of use before downloading.
 
@@ -210,6 +215,12 @@ The sidebar holds the scoring mode (Hybrid = feeds and ML, or ML only), the deci
 
 234,689 rows after cleaning (1,104 duplicates and 2 label conflicts removed). The grouped 80/20 split gave 187,751 / 46,938 rows with 0 shared domains and 42.5 % phishing on both sides. Because of the gaps above, the host-scope features should be the headline result, with full-URL features reported as the comparison.
 
+### Sub-domain bias and the fix (2026-12-13)
+
+Batch scans of ordinary company hosts (for example 52 `*.company.com` sub-domains) were almost all flagged. The cause: only about 3 % of PhiUSIIL's legitimate hosts have a sub-domain other than `www`, against about 48.5 % of its phishing hosts, so `subdomain_count` acted as a second shortcut. The committed run therefore adds 39,998 filtered Umbrella hosts with real sub-domains to the legitimate class (`--legit-hosts`). After cleaning: 274,687 rows (234,689 PhiUSIIL + 39,998 Umbrella); grouped split 219,749 / 54,938 rows, 0 shared domains, 36.4 % phishing on both sides. Free-hosting tenants (`shop.weeblysite.com`) are now their own domain group, as the Public Suffix List already does for `github.io`.
+
+Effect on the 52 company hosts, flagged before → after: Logistic Regression 51 → 2, SVM 51 → 0, XGBoost 51 → 13, Random Forest 51 → 27, Decision Tree 51 → 41. Adding 90,000 hosts instead of 40,000 did not help the tree models further. A model that only reads the URL text cannot tell a long, real company sub-domain from a phishing one, so the app adds a **domain-age check** (synopsis step 4.4, WHOIS/RDAP): see the verdict policy below.
+
 ## Benchmark method (train_eval.py)
 
 * The same features and preprocessing (a StandardScaler inside each fold) are used for every model: Logistic Regression, Decision Tree, Random Forest, SVM (RBF) and XGBoost.
@@ -226,22 +237,30 @@ The sidebar holds the scoring mode (Hybrid = feeds and ML, or ML only), the deci
 * **Adversarial-evasion test (objective O8):** 2,000 phishing URLs from the test set are rewritten offline the way an attacker could (lure words removed, hyphens and digits removed, sub-domains dropped, look-alike digits, free hosting, URL shortener, a clean .com name) and each model's detection rate is measured before and after (`socguard/evasion.py`, `outputs/reports/evasion_host.*`).
 * **Saved model:** XGBoost is saved with its own JSON format, because a pickled XGBoost model failed to load on Windows with Python 3.14 in the earlier build. Other models use joblib.
 
-## Committed results (PhiUSIIL, run 2026-12-13)
+## Committed results (PhiUSIIL + Umbrella sub-domain hosts, run 2026-12-13)
 
-`outputs/` contains a real run so the app works straight after cloning. The run used PhiUSIIL as the main dataset, because OpenPhish and Tranco could not be downloaded from the build environment. Training used a grouped subsample of 18,775 of the 187,751 training rows (`--max-train 20000`). All 46,938 hold-out rows were used for testing.
+`outputs/` contains a real run so the app works straight after cloning. The run used PhiUSIIL as the main dataset, because OpenPhish and Tranco could not be downloaded from the build environment, plus the legitimate sub-domain hosts described above. Training used a grouped subsample of 19,978 of the 219,749 training rows (`--max-train 20000`). All 54,938 hold-out rows were used for testing.
 
-| Scope | Best model by CV F2 | Test recall | Test F1 | Test ROC-AUC |
-|---|---|---|---|---|
-| Host-name features (deployed) | XGBoost | 0.681 | 0.783 | 0.855 |
-| Full-URL features | SVM (RBF) | 0.994 | 0.997 | 0.998 |
+Host-name features (deployed scope), hold-out test set:
+
+| Model | CV F2 | Test precision | Test recall | Test F1 | Test ROC-AUC |
+|---|---|---|---|---|---|
+| Logistic Regression | 0.612 | 0.895 | 0.551 | 0.682 | 0.797 |
+| Decision Tree | 0.625 | 0.889 | 0.557 | 0.685 | 0.802 |
+| **Random Forest (deployed)** | **0.649** | 0.846 | 0.592 | 0.696 | 0.820 |
+| SVM (RBF) | 0.606 | 0.954 | 0.527 | 0.679 | 0.792 |
+| XGBoost | 0.643 | 0.869 | 0.586 | 0.700 | 0.822 |
+
+Full-URL features: XGBoost has the best CV F2 (test recall 0.982, F1 0.989, ROC-AUC 0.997).
 
 How to read this:
 
-* The gap between the two rows is the dataset shortcut found by the audit, not real detection skill. The host-name result is the honest one.
-* In the CV t-tests, XGBoost was not significantly better than Logistic Regression on recall (one-sided p = 0.35 for host features).
-* McNemar did find a difference in the two models' overall error rates on the test set (p = 0.0002), but the recall gain is only +0.2 percentage points.
+* The gap between host and full-URL scope is the dataset shortcut found by the audit, not real detection skill. The host-name result is the honest one.
+* Host-scope recall is lower than in the PhiUSIIL-only run (0.68 for XGBoost) because "has a sub-domain" no longer gives the answer away. The test set now contains real company sub-domains.
+* Random Forest is deployed by the pre-set rule (highest mean CV F2). XGBoost is close behind (0.643) and has the best test F1 and ROC-AUC.
+* In the CV t-tests, Random Forest beat the Logistic Regression baseline on recall (+0.045, one-sided p = 0.008) and ROC-AUC (p = 0.004), but not on F1 (p = 0.16). McNemar found no difference in overall test-set error rates (p = 0.48).
 
-The full numbers are in `outputs/reports/`. Single-URL latency for Random Forest (about 60 to 95 ms) is inflated by its `n_jobs=-1` setting, which adds overhead when predicting one row.
+The full numbers are in `outputs/reports/`. The benchmark's single-URL latency for Random Forest (about 87 ms) was measured with `n_jobs=-1`; the app loads it with one thread, which took about 17 ms per URL on the build machine.
 
 ## Threat-intel feeds (socguard/threat_intel.py, Threat Intelligence page)
 
@@ -257,14 +276,15 @@ The app can check URLs against local copies of public feeds, alongside the ML sc
   * A feed listing the same host also makes it phishing, except on shared platforms and popular sites.
   * A match on the domain alone only adds a note.
   * If the domain is on a popular-sites list and the ML model says phishing, the verdict becomes *needs review*.
+  * **Domain age:** if the ML model says phishing and the registered domain is at least 365 days old (RDAP), the verdict becomes *needs review* (decided by "ML + domain age"). Most phishing domains are days or weeks old, but an old domain can still be compromised, so a person decides. Free-hosting and shortener domains are excluded, because the platform's age says nothing about its tenants. Unknown age (lookup failed, TLD without RDAP, check switched off) changes nothing. Only flagged URLs are looked up, each registered domain once per batch (at most 200 per batch), cached for 7 days.
 * **Live test:** the ML model alone scores fresh feed URLs against popular home pages, with domains used in training excluded. Feed matching is off during the test, so the feed is not tested against itself.
 
-Live test on 2026-11-20 (1,000 Phishing.Database URLs against 1,000 Umbrella domains, deployed host-feature XGBoost):
+Live test on 2026-12-13 with the deployed Random Forest (1,000 Phishing.Database URLs against 1,000 Umbrella home pages, feeds downloaded on 2026-11-20, training domains excluded):
 
-* Recall was 64.3% and precision 68.6%.
-* The false-alarm rate on popular domains was 29.5%, against about 4% on PhiUSIIL's own legitimate test URLs.
+* Recall was 53.5% and precision 69.7%; the false-alarm rate on popular home pages was 23.3%.
+* The earlier PhiUSIIL-only XGBoost (2026-11-20) had 64.3% recall and 29.5% false alarms on the same kind of test.
 
-The model trained on PhiUSIIL does not transfer well to these popular domains. Retraining with a top-sites list as the legitimate class would probably help, but that changes the study design, so it has not been done here.
+The model still does not transfer well to live data. Fewer false alarms came at the cost of recall, which is why the app combines it with feeds and the domain-age check.
 
 ## Features
 
@@ -314,7 +334,8 @@ Generated with `python -m socguard.features`:
 * **Privacy Guard:** tracking parameters are removed. Values that look like secrets (tokens, e-mail addresses, session IDs) are redacted, and so are user-info and fragments. This happens before a URL is shown, logged or exported. The raw URL is never stored.
 * **No live links:** URLs are shown as plain text (or defanged, if you choose that in the sidebar), never as clickable links. The IOC JSON and the Markdown report are always defanged.
 * **Analyst pivots** (Netcraft, CheckPhish) open an external site and send the root domain only.
-* **Host lookups** are off by default. When on, only the root domain goes to RDAP and DNS.
+* **Domain-age check** is on by default: when the model flags a URL, only its registered domain is sent to the public RDAP service (`rdap.org`, which forwards to the registry). The suspicious site itself is never contacted. Switch it off in the sidebar for sensitive investigations.
+* **Host lookups** (DNS A/MX, shown as context) are off by default. When on, only the root domain goes to RDAP and DNS.
 * **Custom HTML** in `ui/components.py` is escaped, and Streamlit sanitises it again. The details are in `docs/UI_AUDIT.md`.
 
 ## Browser extension (browser_extension/, serve.py)

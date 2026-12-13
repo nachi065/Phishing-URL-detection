@@ -28,8 +28,8 @@
     "0": "legitimate"
   },
   "legit_medians": {
-    "hostname_length": 15.0,
-    "longest_token_length": 10.0,
+    "hostname_length": 16.0,
+    "longest_token_length": 9.0,
     "count_dots": 1.0,
     "count_hyphens": 0.0,
     "count_underscores": 0.0,
@@ -41,7 +41,7 @@
     "has_punycode": 0.0,
     "risky_tld": 0.0,
     "is_hosting_platform": 0.0,
-    "hostname_entropy": 3.3502,
+    "hostname_entropy": 3.3927,
     "digit_letter_ratio": 0.0,
     "suspicious_keyword_count": 0.0,
     "brand_impersonation": 0.0
@@ -54,14 +54,14 @@
     "xgboost": "3.4.1"
   },
   "test_metrics": {
-    "accuracy": 0.8394,
-    "precision": 0.9214,
-    "recall": 0.6806,
-    "f1": 0.7829,
-    "f2": 0.7181,
-    "roc_auc": 0.8552
+    "accuracy": 0.8173,
+    "precision": 0.8685,
+    "recall": 0.5861,
+    "f1": 0.6999,
+    "f2": 0.6269,
+    "roc_auc": 0.8219
   },
-  "deployed": true,
-  "trained_on_rows": 18775,
+  "deployed": false,
+  "trained_on_rows": 19978,
   "balance": "class_weight"
 }

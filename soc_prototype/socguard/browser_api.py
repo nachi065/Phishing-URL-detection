@@ -26,7 +26,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 from .audit import log_scans, new_batch_id
-from .features import parse_url
+from .features import HostLookup, parse_url
 from .model_io import load_bundle
 from .sanitizer import UnsafeInputError, sanitize_url
 from .threat_intel import ThreatIntel, combine
@@ -45,6 +45,7 @@ class BrowserConfig:
     warn_on_review: bool = False      # also warn for "needs review" results
     log_all: bool = False             # log every checked page, not only warnings and reviews
     trusted_domains: list[str] = field(default_factory=list)
+    domain_age_check: bool = True     # flagged domains older than a year become "needs review" (RDAP)
 
 
 def load_config(path: str | Path) -> BrowserConfig:
@@ -93,8 +94,10 @@ def decide(fused: dict, probability: float, cfg: BrowserConfig) -> tuple[bool, s
 class Checker:
     """Scores URLs for the extension. Thread-safe; results cached for 10 minutes."""
 
-    def __init__(self, bundle, intel: ThreatIntel | None, db_path: str | Path, config_path: str | Path):
+    def __init__(self, bundle, intel: ThreatIntel | None, db_path: str | Path, config_path: str | Path,
+                 age_lookup=None):
         self.bundle, self.intel, self.db_path = bundle, intel, Path(db_path)
+        self.age_lookup = age_lookup   # features.HostLookup or None
         self.config_path = Path(config_path)
         self.cfg = load_config(self.config_path)
         self._mtime = self._stat()
@@ -137,7 +140,10 @@ class Checker:
             prob = float(self.bundle.predict_proba([raw_url])[0])
             matches = self.intel.lookup(raw_url) if self.intel is not None else []
             thr = float(self.bundle.threshold)
-            fused = combine(prob, thr, matches, raw_url)
+            age = None
+            if prob >= thr and self.age_lookup is not None and self.cfg.domain_age_check:
+                age = self.age_lookup.domain_age(s.root_domain)
+            fused = combine(prob, thr, matches, raw_url, domain_age_days=age)
             warn, level = decide(fused, prob, self.cfg)
             out = {"checked": True, "warn": warn, "level": level, "verdict": fused["verdict"],
                    "source": fused["source"], "probability": round(prob, 4), "threshold": thr,
@@ -167,7 +173,8 @@ def build_checker(root: str | Path) -> Checker:
     intel = ThreatIntel(db_path=os.environ.get("SOCGUARD_INTEL_DB", root / "intel" / "intel.db"),
                         config_path=os.environ.get("SOCGUARD_FEEDS_CONFIG", root / "config" / "feeds.json"))
     return Checker(load_bundle(outputs / "models"), intel, os.environ.get("SOCGUARD_DB", root / "audit_logs.db"),
-                   os.environ.get("SOCGUARD_BROWSER_CONFIG", root / "config" / "browser_api.json"))
+                   os.environ.get("SOCGUARD_BROWSER_CONFIG", root / "config" / "browser_api.json"),
+                   age_lookup=HostLookup(cache_path=root / "cache" / "host_lookup.json", timeout=2.0))
 
 
 # ---------------------------------------------------------------- hand-off to the app

@@ -29,7 +29,19 @@ Popular-site lists (Tranco / Umbrella top-N):
                                 becomes "review": popular sites are rarely
                                 phishing *domains*, but their pages can be
                                 compromised or abused, so a human decides.
+Domain age (optional RDAP lookup, socguard.features.HostLookup.domain_age):
+  registered >= 365 days ...... if the ML model says phishing, the verdict
+                                becomes "review". Most phishing domains are
+                                days or weeks old; an established company
+                                domain is far more likely to be a false
+                                alarm from the URL text alone. Old domains can
+                                still be compromised, so a human decides.
+                                Not applied to shared platforms (free hosting,
+                                shorteners), where the platform's age says
+                                nothing about the tenant. Unknown age = no
+                                change.
 """
+
 
 from __future__ import annotations
 
@@ -344,8 +356,17 @@ class ThreatIntel:
         return any(m["kind"] == "popular" for m in matches)
 
 
-def combine(ml_probability: float, threshold: float, matches: list[dict], url: str) -> dict:
-    """Fuse the ML score with feed matches (policy in the module docstring)."""
+#: Domains registered at least this many days ago turn an ML "phishing"
+#: verdict into "review" (see the policy above).
+ESTABLISHED_DOMAIN_DAYS = 365
+
+
+def combine(ml_probability: float, threshold: float, matches: list[dict], url: str,
+            domain_age_days: int | None = None,
+            min_age_days: int = ESTABLISHED_DOMAIN_DAYS) -> dict:
+    """Fuse the ML score with feed matches and, if known, the registered
+    domain's age (policy in the module docstring). domain_age_days None or < 0
+    means unknown and changes nothing."""
     p = parse_url(refang(url.strip()))
     shared = _matches_platform(p, HOSTING_PLATFORMS) or _matches_platform(p, SHORTENERS)
     popular = any(m["kind"] == "popular" for m in matches)
@@ -367,6 +388,13 @@ def combine(ml_probability: float, threshold: float, matches: list[dict], url: s
         return {"verdict": "review", "source": "ml+feed",
                 "reason": "ML score is high but the domain is on a popular-sites list: check for "
                           "a compromised page or an abused platform. " + " ".join(notes)}
+    if (ml_verdict == "phishing" and not shared and domain_age_days is not None
+            and domain_age_days >= min_age_days):
+        years = domain_age_days / 365.25
+        return {"verdict": "review", "source": "ml+age",
+                "reason": f"ML score is high but the domain was registered {years:.1f} years ago "
+                          f"({domain_age_days:,} days); most phishing domains are days or weeks old. "
+                          "Check for a compromised or look-alike page. " + " ".join(notes)}
     return {"verdict": ml_verdict, "source": "ml",
             "reason": " ".join(notes) if notes else ("On a popular-sites list." if popular else "")}
 
