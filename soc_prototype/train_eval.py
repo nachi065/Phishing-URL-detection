@@ -7,7 +7,8 @@ Pipeline
 2. Extract identical features for every model (features.py), for each feature
    scope requested ("host" and/or "full").
 3. For each of the five classifiers:
-     a. optional light hyper-parameter tuning (small grid, grouped 3-fold CV,
+     a. optional light hyper-parameter tuning (small grid searched with the
+        same stratified, domain-grouped k-fold CV as step b, default k = 5,
         on a grouped subsample of the training set, optimising F1),
      b. 5-fold *stratified, domain-grouped* cross-validation on the training
         set (scaling and SMOTE/class weighting happen inside each fold),
@@ -16,6 +17,9 @@ Pipeline
      d. measure inference latency.
 4. Write benchmark tables (CSV + Markdown), hypothesis tests, 300-DPI charts,
    and the deployable model bundle.
+5. Save all five fitted models (outputs/models/compare/) so the app can compare
+   them side by side on any URL, and run the adversarial-evasion test
+   (socguard/evasion.py, objective O8) on known phishing URLs from the test set.
 
 Model selection rule (state it in the report): the deployed model is the one
 with the highest mean cross-validated F2-score. F2 weights recall twice as much
@@ -57,7 +61,8 @@ from xgboost import XGBClassifier  # noqa: E402
 
 from socguard import data_pipeline as dp  # noqa: E402
 from socguard.features import extract_features, extract_features_df, feature_names  # noqa: E402
-from socguard.model_io import save_bundle  # noqa: E402
+from socguard import evasion  # noqa: E402
+from socguard.model_io import model_slug, save_bundle  # noqa: E402
 
 SEED = dp.SEED
 ROOT = Path(__file__).resolve().parent
@@ -311,6 +316,30 @@ def chart_scope_comparison(benches: dict, path):
 
 
 # ============================================================ benchmark
+def chart_evasion(ev: pd.DataFrame, path, title):
+    """Grouped horizontal bars: share of phishing URLs still detected after each rewrite."""
+    perts = list(dict.fromkeys(ev["perturbation"]))
+    models = list(dict.fromkeys(ev["model"]))
+    fig, ax = plt.subplots(figsize=(10, 0.75 * len(perts) + 1.6))
+    h = 0.8 / len(models)
+    for i, m in enumerate(models):
+        g = ev[ev["model"] == m].set_index("perturbation").reindex(perts)
+        color, _ = MODEL_STYLE.get(m, ("#52514e", "-"))
+        ax.barh(np.arange(len(perts)) + i * h, g["recall_rewritten"], height=h * 0.92, color=color, label=m)
+    base = ev.groupby("perturbation", sort=False)["recall_original"].mean().reindex(perts)
+    ax.scatter(base, np.arange(len(perts)) + 0.4 - h / 2, marker="|", s=300, color=INK, zorder=3,
+               label="before rewrite (mean of models)")
+    ax.set_yticks(np.arange(len(perts)) + 0.4 - h / 2)
+    ax.set_yticklabels([evasion.DESCRIPTIONS[p] for p in perts], fontsize=8)
+    ax.invert_yaxis()
+    ax.set_xlim(0, 1)
+    ax.set_xlabel("share of phishing URLs still detected (recall)")
+    ax.set_title(title, loc="left", fontsize=11, color=INK)
+    ax.legend(fontsize=8, frameon=False, loc="upper center", bbox_to_anchor=(0.5, -0.12), ncol=3)
+    _style_axes(ax)
+    _save(fig, path)
+
+
 def run_scope(scope, train, test, external, args, charts_dir, reports_dir):
     print(f"\n=== Scope: {scope} ===")
     feats = feature_names(scope)
@@ -332,7 +361,7 @@ def run_scope(scope, train, test, external, args, charts_dir, reports_dir):
             pipe.set_params(clf__scale_pos_weight=float((ytr == 0).sum() / max((ytr == 1).sum(), 1)))
         best_params = {}
         if args.tune:
-            gs = GridSearchCV(pipe, grid, cv=dp.grouped_cv(3, SEED), scoring="f1", n_jobs=1)
+            gs = GridSearchCV(pipe, grid, cv=dp.grouped_cv(args.folds, SEED), scoring="f1", n_jobs=1)
             gs.fit(Xtu, tune_df["label"].to_numpy(), groups=tune_df["group"].to_numpy())
             best_params = gs.best_params_
             pipe.set_params(**best_params)
@@ -486,6 +515,8 @@ def main(argv=None):
     ap.add_argument("--tune-rows", type=int, default=5000)
     ap.add_argument("--latency-urls", type=int, default=200)
     ap.add_argument("--importance-rows", type=int, default=5000)
+    ap.add_argument("--evasion-urls", type=int, default=2000,
+                    help="phishing URLs from the test set used in the adversarial-evasion test")
     args = ap.parse_args(argv)
 
     np.random.seed(SEED)
@@ -530,6 +561,31 @@ def main(argv=None):
                 "deployed": {"scope": dscope, "model": dep["winner"]},
                 "winners": {s: r["winner"] for s, r in runs.items()}}
     (reports / "run_info.json").write_text(json.dumps(run_info, indent=2, default=str), encoding="utf-8")
+    # ---- every model, for the side-by-side comparison page
+    compare_dir = models / "compare"
+    for name, r in dep["results"].items():
+        p = r["pipe"]
+        save_bundle(compare_dir / model_slug(name), p.named_steps["clf"], p.named_steps["scaler"],
+                    model_name=name, features=dep["feats"], scope=dscope, threshold=0.5,
+                    legit_medians=legit_medians.to_dict(),
+                    extra={"test_metrics": {k: round(v, 4) for k, v in r["test"].items()},
+                           "deployed": name == dep["winner"], "trained_on_rows": len(train),
+                           "balance": args.balance})
+    # ---- adversarial-evasion test (O8) on phishing URLs the models have never seen
+    phish = test.loc[test["label"] == 1, "url"]
+    phish = phish.sample(n=min(len(phish), args.evasion_urls), random_state=SEED).tolist()
+    feats_d = dep["feats"]
+
+    def scorer(pipe):
+        return lambda urls: pipe.predict_proba(extract_features_df(urls, scope=dscope)[feats_d])[:, 1]
+
+    ev = evasion.evaluate({n: scorer(r["pipe"]) for n, r in dep["results"].items()}, phish,
+                          threshold=0.5, seed=SEED)
+    ev.to_csv(reports / f"evasion_{dscope}.csv", index=False)
+    (reports / f"evasion_{dscope}.md").write_text(evasion.summary_markdown(ev), encoding="utf-8")
+    chart_evasion(ev, charts / f"evasion_{dscope}.png",
+                  f"Detection rate after attacker rewrites ({dscope} features)")
+    print(f"evasion test: {len(phish):,} phishing URLs, {ev['perturbation'].nunique()} rewrites")
     print(f"\nDeployed model: {dep['winner']} ({dscope} features) -> {models}")
     print(f"Reports -> {reports}\nCharts  -> {charts}")
 

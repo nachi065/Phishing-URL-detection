@@ -14,6 +14,11 @@ The bundle is three files in outputs/models/:
                            explanations, and library versions.
 
 The app loads only this bundle; it never retrains.
+
+outputs/models/compare/<model>/ holds one bundle of the same shape for each
+of the five benchmarked models, so the app can show all five verdicts side by
+side (load_compare_bundles). The deployed bundle above is the one used by the
+operational pages.
 """
 
 from __future__ import annotations
@@ -154,6 +159,11 @@ def _versions() -> dict:
     return vers
 
 
+def model_slug(name: str) -> str:
+    """'SVM (RBF)' -> 'svm_rbf', 'Logistic Regression' -> 'logistic_regression'."""
+    return "_".join("".join(c if c.isalnum() else " " for c in name.lower()).split())
+
+
 def save_bundle(out_dir: str | Path, model, scaler, *, model_name: str, features: list[str],
                 scope: str, threshold: float, legit_medians: dict, extra: dict | None = None) -> Path:
     out = Path(out_dir)
@@ -165,7 +175,7 @@ def save_bundle(out_dir: str | Path, model, scaler, *, model_name: str, features
         model.save_model(str(out / "model_xgboost.json"))
         model_file = "model_xgboost.json"
     else:
-        joblib.dump(model, out / "model.joblib")
+        joblib.dump(model, out / "model.joblib", compress=3)
         model_file = "model.joblib"
     joblib.dump(scaler, out / "scaler.joblib")
     schema = {
@@ -193,3 +203,16 @@ def load_bundle(model_dir: str | Path) -> ModelBundle:
     else:
         model = joblib.load(d / schema["model_file"])
     return ModelBundle(model=model, scaler=scaler, schema=schema)
+
+
+def load_compare_bundles(model_dir: str | Path) -> dict[str, ModelBundle]:
+    """All bundles in <model_dir>/compare/, keyed by model name, in benchmark order."""
+    d = Path(model_dir) / "compare"
+    order = ["Logistic Regression", "Decision Tree", "Random Forest", "SVM (RBF)", "XGBoost"]
+    found = {}
+    if d.is_dir():
+        for sub in sorted(d.iterdir()):
+            if (sub / "feature_schema.joblib").exists():
+                b = load_bundle(sub)
+                found[b.schema["model_name"]] = b
+    return dict(sorted(found.items(), key=lambda kv: order.index(kv[0]) if kv[0] in order else 99))

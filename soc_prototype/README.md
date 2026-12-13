@@ -44,6 +44,22 @@ python3 -m venv .venv
 
 The trained model and the benchmark results are committed in `outputs/`, so the app works straight after cloning. Training is only needed if you want to reproduce or change the results (see *Reproduce the results*).
 
+## Public demo (Streamlit Community Cloud)
+
+The app can be published as a public web link from this GitHub repository:
+
+1. Sign in at share.streamlit.io with the GitHub account that owns the repository and choose *Create app*.
+2. Repository: this repository, branch `main`, main file path `soc_prototype/app.py`.
+3. Under *Advanced settings*, choose the newest Python version offered (the pins in `requirements.txt` need Python 3.12 or later), and paste this into *Secrets*:
+
+   ```toml
+   SOCLITE_PUBLIC_DEMO = "1"
+   ```
+
+4. Deploy. The first start installs the requirements and downloads the free threat feeds, so it takes a few minutes.
+
+Public demo mode lets visitors test, compare and batch-scan URLs, but hides the API-key, feed and browser-extension settings. Scans are written to the app's own audit log, so other visitors can see them on Scan History; the sidebar says so. The browser extension needs `serve.py` on your own computer and does not work with the hosted copy.
+
 ## Update an existing copy
 
 ```bat
@@ -159,9 +175,10 @@ The Cisco Umbrella list (`rank,domain`, zipped) can be passed to `--tranco` beca
 |---|---|
 | Dashboard | Time-range filter (24 h, 7 days, 30 days, all); KPI tiles; verdicts per day; which source flagged each URL; *What the hybrid added* (ML verdict vs final verdict matrix); score distribution; threshold what-if; top risk signals and riskiest TLDs among flagged URLs; activity by day and hour; external reputation summary; a review queue of scores near the threshold; most-flagged domains, impersonated brands, latest detections, the deployed model and feed health. |
 | Test a URL | Sample inputs, a verdict banner, separate cards for the ML score, threat-feed evidence and the final rule-based decision, lexical/host signal tiles, rule indicators, Privacy Guard actions, and tabs with the exact score breakdown, feature vector, URL structure, pivots and Markdown/JSON downloads. |
+| Compare Models | One URL scored by all five models side by side: each model's verdict, P(phishing), confidence and prediction time, a chart against the threshold, the overall test-set comparison and the adversarial-evasion results. |
 | Batch Scanner | URLs pasted one per line, or a CSV upload (a sample CSV is downloadable), scanned and logged to `audit_logs.db`, with a JSON IOC export. A label column (`label`, `is_phishing`, ...) grades the batch: ML-only and final-verdict precision, recall and F1. |
 | Scan History | The audit log with filters (verdict, source, mode, domain, date), row selection with a copyable URL, and CSV/JSON export of the filtered rows. |
-| Model Evaluation | Best-model tiles, a side-by-side table of the five models, a metric dot plot, prediction-time and feature-importance charts, the 300-DPI report figures, hypothesis tests, and the live test. |
+| Model Evaluation | Best-model tiles, a side-by-side table of the five models, a metric dot plot, prediction-time and feature-importance charts, the 300-DPI report figures, hypothesis tests, the adversarial-evasion test (objective O8) and the live test. |
 | Threat Intelligence | A catalogue of every source (free or API key), free feeds with an on/off switch that downloads the latest list when switched on, API integrations whose switch opens the key fields with *Save and test*, update and upload actions, and feed settings. |
 
 The sidebar holds the scoring mode (Hybrid = feeds and ML, or ML only), the decision threshold, how URLs are shown (plain text that is not clickable, or defanged) and the optional host lookups. The UI layer is in `ui/` (design tokens, escaped HTML components, chart styling) and `.streamlit/config.toml` (light and dark themes). See `docs/UI_AUDIT.md` for the audit, the design tokens and the contrast measurements.
@@ -196,7 +213,7 @@ The sidebar holds the scoring mode (Hybrid = feeds and ML, or ML only), the deci
 ## Benchmark method (train_eval.py)
 
 * The same features and preprocessing (a StandardScaler inside each fold) are used for every model: Logistic Regression, Decision Tree, Random Forest, SVM (RBF) and XGBoost.
-* Light tuning uses a small grid with grouped 3-fold CV on a 5,000-row grouped subsample, optimising F1.
+* Light tuning uses a small grid with the same stratified, domain-grouped 5-fold CV (synopsis step 4.5) on a 5,000-row grouped subsample, optimising F1.
 * The models are then compared with 5-fold stratified, domain-grouped CV, and evaluated once on the untouched hold-out test set.
 * **Model selection:** the deployed model has the highest mean CV F2-score. F2 counts recall twice as much as precision, and the test set is not used to choose.
 * **Hypothesis tests:** the better ensemble (Random Forest or XGBoost) is compared with the Logistic Regression baseline using:
@@ -205,9 +222,11 @@ The sidebar holds the scoring mode (Hybrid = feeds and ML, or ML only), the deci
   * a bootstrap confidence interval for the difference in recall.
 * **SVM probabilities:** these come from `CalibratedClassifierCV(SVC(), method="sigmoid", ensemble=False)`. scikit-learn 1.9 deprecates `SVC(probability=True)` and recommends this replacement. Both use Platt scaling.
 * **Latency** is reported twice: one URL at a time including feature extraction (what the inspector does), and model-only in batch. The figures depend on the machine they were measured on.
+* **All five models** are also saved in `outputs/models/compare/<model>/` for the Compare Models page.
+* **Adversarial-evasion test (objective O8):** 2,000 phishing URLs from the test set are rewritten offline the way an attacker could (lure words removed, hyphens and digits removed, sub-domains dropped, look-alike digits, free hosting, URL shortener, a clean .com name) and each model's detection rate is measured before and after (`socguard/evasion.py`, `outputs/reports/evasion_host.*`).
 * **Saved model:** XGBoost is saved with its own JSON format, because a pickled XGBoost model failed to load on Windows with Python 3.14 in the earlier build. Other models use joblib.
 
-## Committed results (PhiUSIIL, run 2026-11-20)
+## Committed results (PhiUSIIL, run 2026-12-13)
 
 `outputs/` contains a real run so the app works straight after cloning. The run used PhiUSIIL as the main dataset, because OpenPhish and Tranco could not be downloaded from the build environment. Training used a grouped subsample of 18,775 of the 187,751 training rows (`--max-train 20000`). All 46,938 hold-out rows were used for testing.
 
@@ -222,7 +241,7 @@ How to read this:
 * In the CV t-tests, XGBoost was not significantly better than Logistic Regression on recall (one-sided p = 0.35 for host features).
 * McNemar did find a difference in the two models' overall error rates on the test set (p = 0.0002), but the recall gain is only +0.2 percentage points.
 
-The full numbers are in `outputs/reports/`. Single-URL latency for Random Forest (about 60 to 75 ms) is inflated by its `n_jobs=-1` setting, which adds overhead when predicting one row.
+The full numbers are in `outputs/reports/`. Single-URL latency for Random Forest (about 60 to 95 ms) is inflated by its `n_jobs=-1` setting, which adds overhead when predicting one row.
 
 ## Threat-intel feeds (socguard/threat_intel.py, Threat Intelligence page)
 

@@ -3,8 +3,14 @@
 Run:  streamlit run app.py
 
 Pages
-  Operations     Dashboard, Test a URL, Batch Scanner, Scan History
+  Operations     Dashboard, Test a URL, Compare Models, Batch Scanner, Scan History
   Model & intel  Model Evaluation, Threat Intelligence (free feeds and API integrations)
+
+Public demo mode (for a hosted, public copy such as Streamlit Community Cloud):
+set SOCLITE_PUBLIC_DEMO=1 as an environment variable or as a secret. Visitors can
+then test, compare and batch-scan URLs, but cannot change the API keys, feed
+settings or browser-extension connection, and free feeds are downloaded once at
+start-up.
 
 Safety: the app never fetches, renders or follows a submitted URL. It analyses
 the text of the URL only. URLs are shown as plain, non-clickable text or, if the
@@ -24,6 +30,7 @@ from __future__ import annotations
 import json
 import math
 import os
+import time
 from pathlib import Path
 
 import pandas as pd
@@ -37,7 +44,7 @@ from socguard.features import (FEATURE_SPECS, HostLookup, brand_impersonation_hi
                                risk_factors)
 from socguard import browser_api
 from socguard.external_intel import SETUP, ExternalIntel, summarise
-from socguard.model_io import load_bundle
+from socguard.model_io import load_bundle, load_compare_bundles
 from socguard.sanitizer import UnsafeInputError, defang, pivot_links, refang, sanitize_url
 from socguard.threat_intel import FeedConfig, ThreatIntel, combine, live_test
 from ui import charts as ch
@@ -68,6 +75,18 @@ PRESETS = {
     "Free hosting": "hxxps://secure-update-account.web[.]app/signin",
 }
 
+def _public_demo() -> bool:
+    val = os.environ.get("SOCLITE_PUBLIC_DEMO", "")
+    if not val:
+        try:
+            val = str(st.secrets.get("SOCLITE_PUBLIC_DEMO", ""))
+        except Exception:  # no secrets file: a normal local run
+            val = ""
+    return val.strip().lower() in ("1", "true", "yes", "on")
+
+
+PUBLIC_DEMO = _public_demo()
+
 st.set_page_config(page_title="SOC-Lite Phishing URL Analyst", page_icon=":material/shield:", layout="wide")
 ui.inject_css()
 
@@ -75,6 +94,22 @@ ui.inject_css()
 @st.cache_resource
 def get_bundle():
     return load_bundle(MODEL_DIR)
+
+
+@st.cache_resource
+def get_compare_bundles():
+    return load_compare_bundles(MODEL_DIR)
+
+
+@st.cache_resource(show_spinner="Downloading the free threat feeds for this demo (first start only)...")
+def _demo_feeds_loaded(db_path: str, config_path: str) -> int:
+    """Public demo: fetch the enabled free feeds once per server start, so Hybrid mode has data."""
+    store = get_intel(db_path, config_path)
+    try:
+        store.refresh_due()
+    except Exception:  # a blocked or slow feed must not stop the demo; ML-only scoring still works
+        pass
+    return 1
 
 
 @st.cache_resource
@@ -291,12 +326,17 @@ except FileNotFoundError:
 
 sch = bundle.schema
 intel_store = get_intel(str(INTEL_DB), str(FEEDS_CONFIG))
+if PUBLIC_DEMO:
+    _demo_feeds_loaded(str(INTEL_DB), str(FEEDS_CONFIG))
 ext_store = get_external(str(EXT_CONFIG), str(EXT_CACHE))
 loaded_feeds = [f for f in intel_store.status() if f["enabled"] and f["entries"]]
 
 st.logo(str(ROOT / "ui" / "logo.svg"), size="large", icon_image=str(ROOT / "ui" / "logo_icon.svg"))
 with st.sidebar:
     st.caption("Phishing URL Analyst. Static analysis only: submitted URLs are never opened or fetched.")
+    if PUBLIC_DEMO:
+        st.info("Public demo. Scans you run here can be seen by other visitors on the Scan History page, "
+                "so do not paste private or internal URLs.", icon=":material/public:")
     st.markdown("**Scoring**")
     mode = st.segmented_control(
         "Scoring mode", ["Hybrid", "ML only"], default="Hybrid" if loaded_feeds else "ML only",
@@ -916,7 +956,55 @@ def page_evaluation():
     if dr.exists():
         with st.expander("Data cleaning, leakage and shortcut audit", icon=":material/fact_check:"):
             st.json(json.loads(dr.read_text(encoding="utf-8")))
-    live_test_section()
+    evasion_section(key="eval")
+    if not PUBLIC_DEMO:
+        live_test_section()
+
+
+SHORT_NAMES = {"Logistic Regression": "LR", "Decision Tree": "DT", "Random Forest": "RF", "SVM (RBF)": "SVM",
+               "XGBoost": "XGB"}
+
+
+def evasion_section(key: str) -> None:
+    """Adversarial-evasion test results (objective O8), read from outputs/reports."""
+    ui.section("Adversarial-evasion test (objective O8)")
+    f = REPORTS / f"evasion_{sch['scope']}.csv"
+    if not f.exists():
+        st.caption("No evasion results yet. Run `python train_eval.py`.")
+        return
+    ev = pd.read_csv(f)
+    st.caption("Known phishing URLs from the hold-out test set were rewritten the way an attacker could "
+               "(offline text edits; nothing was opened or fetched). The chart shows the share each model still "
+               "detects after the rewrite. A low bar means that trick fools the model.")
+    perts = list(dict.fromkeys(ev["perturbation"]))
+    labels = {p: ev.loc[ev["perturbation"] == p, "description"].iloc[0] for p in perts}
+    fig = go.Figure()
+    for m in dict.fromkeys(ev["model"]):
+        g = ev[ev["model"] == m].set_index("perturbation").reindex(perts)
+        fig.add_bar(y=[labels[p] for p in perts], x=g["recall_rewritten"], name=m, orientation="h",
+                    marker_color=ch.model_color(m),
+                    customdata=g[["recall_original", "n"]].to_numpy(),
+                    hovertemplate=m + ": %{x:.1%} still detected (before: %{customdata[0]:.1%}, "
+                                  "n=%{customdata[1]})<extra></extra>")
+    ch.style(fig, 120 + 70 * len(perts), x_title="share of phishing URLs still detected after the rewrite")
+    fig.update_xaxes(range=[0, 1], tickformat=".0%")
+    fig.update_yaxes(autorange="reversed")
+    ch.show(fig, key=f"evasion_{key}")
+    wide = ev.pivot_table(index="description", columns="model", values="recall_rewritten", sort=False)
+    before = ev.groupby("description", sort=False)["recall_original"].mean().rename("Before (mean)")
+    n = ev.groupby("description", sort=False)["n"].first().rename("URLs")
+    tbl = pd.concat([n, before, wide], axis=1).reset_index().rename(columns={"description": "Rewrite"})
+    st.dataframe(tbl, hide_index=True, width="stretch", column_config={
+        "Rewrite": st.column_config.TextColumn("Rewrite", width="large"),
+        "URLs": st.column_config.NumberColumn("URLs", width="small"),
+        "Before (mean)": st.column_config.NumberColumn("Before", format="percent", width="small",
+                                                       help="Mean detection rate of the five models before the rewrite"),
+        **{c: st.column_config.NumberColumn(SHORT_NAMES.get(c, c), format="percent", width="small",
+                                            help=f"{c}: share still detected after the rewrite")
+           for c in tbl.columns if c not in ("Rewrite", "URLs", "Before (mean)")}})
+    st.caption("Lexical models only see the text of the URL, so an attacker who avoids the properties they "
+               "rely on can slip past them. This is why the app combines the model with threat feeds, and why "
+               "the report lists adversarial evasion as a limitation. The rewritten URLs are hypothetical.")
 
 
 def live_test_section():
@@ -948,6 +1036,116 @@ def live_test_section():
             st.rerun()
         except SystemExit as exc:
             st.error(str(exc))
+
+
+# ================================================================ page: compare models
+def _use_compare_preset() -> None:
+    choice = st.session_state.get("cmp_preset")
+    if choice:
+        st.session_state["cmp_input"] = PRESETS[choice]
+        st.session_state["cmp_run"] = PRESETS[choice]
+
+
+def compare_models(raw: str, bundles: dict, threshold: float) -> tuple[dict, list[dict]]:
+    """Score one URL with every model. Returns (sanitised info, one row per model)."""
+    s = sanitize_url(raw.strip())
+    u = refang(raw.strip())
+    rows = []
+    for name, b in bundles.items():
+        t0 = time.perf_counter()
+        p = float(b.predict_proba([u])[0])           # feature extraction + scaling + model, as in the app
+        ms = (time.perf_counter() - t0) * 1000
+        phishing = p >= threshold
+        tm = b.schema.get("test_metrics", {})
+        rows.append({"Model": name, "Verdict": "Phishing" if phishing else "Legitimate",
+                     "P(phishing)": round(p, 4), "Confidence": round(p if phishing else 1 - p, 4),
+                     "Prediction time (ms)": round(ms, 2), "Deployed": bool(b.schema.get("deployed")),
+                     "Test recall": tm.get("recall"), "Test F1": tm.get("f1")})
+    return {"safe_url": s.safe_url, "root_domain": s.root_domain}, rows
+
+
+def page_compare():
+    ui.page_header("Compare Models", "Score one URL with all five machine-learning models trained in the "
+                   "comparative study, side by side: each model's verdict, its confidence and how long it took. "
+                   "The URL is analysed as text only and is never opened.", "Comparative analysis")
+    bundles = get_compare_bundles()
+    if not bundles:
+        st.info("No comparison models found in outputs/models/compare. Run `python train_eval.py`.")
+        return
+    st.pills("Samples (text only, never opened)", list(PRESETS), key="cmp_preset", on_change=_use_compare_preset)
+    with st.form("compare", border=True):
+        st.text_input("URL to compare", key="cmp_input", placeholder="hxxp://paypal.com.secure-login[.]xyz/verify")
+        go_ = st.form_submit_button("Compare all models", type="primary", icon=":material/compare_arrows:")
+    if go_ and st.session_state.get("cmp_input", "").strip():
+        st.session_state["cmp_run"] = st.session_state["cmp_input"].strip()
+    raw = st.session_state.pop("cmp_run", None)
+    if raw:
+        try:
+            info, rows = compare_models(raw, bundles, threshold)
+            st.session_state["cmp_result"] = (info, rows, threshold)
+        except (UnsafeInputError, ValueError) as exc:
+            st.session_state.pop("cmp_result", None)
+            st.error(f"Could not analyse this input: {exc}", icon=":material/error:")
+    res = st.session_state.get("cmp_result")
+    if res:
+        info, rows, thr = res
+        df = pd.DataFrame(rows)
+        n_phish = int((df["Verdict"] == "Phishing").sum())
+        dep = df[df["Deployed"]]
+        ui.render(f"<p class='sg-mono'>{ui.esc(show_url(info['safe_url']))}</p>")
+        ui.kpi_tiles([
+            {"label": "Models that flag phishing", "value": f"{n_phish} of {len(df)}",
+             "tone": "phishing" if n_phish > len(df) / 2 else ("review" if n_phish else "benign")},
+            {"label": "Deployed model says", "value": dep["Verdict"].iloc[0] if len(dep) else "n/a",
+             "note": dep["Model"].iloc[0] if len(dep) else ""},
+            {"label": "Highest P(phishing)", "value": f"{df['P(phishing)'].max():.2f}",
+             "note": df.loc[df["P(phishing)"].idxmax(), "Model"]},
+            {"label": "Fastest model", "value": f"{df['Prediction time (ms)'].min():.2f} ms",
+             "note": df.loc[df["Prediction time (ms)"].idxmin(), "Model"]},
+            {"label": "Decision threshold", "value": f"{thr:.2f}", "note": "set in the sidebar"}])
+        c1, c2 = st.columns([5, 3], gap="large")
+        with c1:
+            show = df.drop(columns=["Test recall", "Test F1"]).assign(Model=[m + ("  (deployed)" if d else "") for m, d in zip(df["Model"], df["Deployed"])])
+            st.dataframe(show.drop(columns=["Deployed"]), hide_index=True, width="stretch", column_config={
+                "Model": st.column_config.TextColumn("Model", width="medium"),
+                "Verdict": st.column_config.TextColumn("Verdict", width="small"),
+                "P(phishing)": st.column_config.ProgressColumn("P(phishing)", min_value=0.0, max_value=1.0,
+                                                               format="%.3f", width="small"),
+                "Confidence": st.column_config.ProgressColumn("Confidence", min_value=0.0, max_value=1.0,
+                                                              format="percent", width="small"),
+                "Prediction time (ms)": st.column_config.NumberColumn("Time (ms)", format="%.2f", width="small")})
+            st.caption("P(phishing) is the model's probability that the URL is phishing. Confidence is the "
+                       "probability of the verdict it gave (P(phishing) for a phishing verdict, 1 - P(phishing) "
+                       "for a legitimate one). Time covers feature extraction and prediction for this one URL "
+                       "on this server; the first call after a restart is slower.")
+        with c2:
+            fig = go.Figure(go.Bar(x=df["P(phishing)"], y=df["Model"], orientation="h",
+                                   marker_color=[ch.model_color(m) for m in df["Model"]],
+                                   text=[f"{v:.2f}" for v in df["P(phishing)"]], textposition="outside",
+                                   cliponaxis=False, hovertemplate="%{y}: %{x:.3f}<extra></extra>"))
+            fig.add_vline(x=thr, line_dash="dash", line_color=ch.INK[ch.mode()]["muted"],
+                          annotation_text="threshold", annotation_position="top")
+            ch.style(fig, 300, x_title="P(phishing)", legend=False)
+            fig.update_layout(margin=dict(t=36))
+            fig.update_xaxes(range=[0, 1.12])
+            fig.update_yaxes(autorange="reversed")
+            ch.show(fig, key="cmp_bar")
+        if 0 < n_phish < len(df):
+            st.info("The models disagree on this URL. Disagreement usually means the URL sits near the decision "
+                    "boundary, so an analyst should review it.", icon=":material/rule:")
+    else:
+        st.caption("Results appear here: one row per model with its verdict, confidence and prediction time.")
+
+    ui.section("How the five models compare overall")
+    bench = REPORTS / f"benchmark_{sch['scope']}.csv"
+    if bench.exists():
+        raw_b = pd.read_csv(bench)
+        cols = ["Model", "Test Accuracy", "Test Precision", "Test Recall", "Test F1", "Test ROC-AUC",
+                "Latency ms/URL (single, end-to-end)"]
+        st.dataframe(raw_b[[c for c in cols if c in raw_b.columns]], hide_index=True, width="stretch")
+        st.caption("Hold-out test set, same data, same features and same preprocessing for every model. "
+                   "Full charts and statistical tests are on the Model Evaluation page.")
+    evasion_section(key="cmp")
 
 
 # ================================================================ page: feeds
@@ -1090,6 +1288,12 @@ def page_feeds():
                                 "Covers": st.column_config.TextColumn(width="medium"),
                                 "How it is used": st.column_config.TextColumn(width="medium"),
                                 "Status": st.column_config.TextColumn(width="small")})
+
+    if PUBLIC_DEMO:
+        st.info("This is the public demo, so feed settings, API keys and the browser-extension connection "
+                "cannot be changed here. Run the app on your own computer to configure them.",
+                icon=":material/lock:")
+        return
 
     ui.section("Free feeds (no key needed)")
     st.caption("Switching a feed on downloads its latest list straight away. A switched-off feed keeps its "
@@ -1518,6 +1722,7 @@ _default = os.environ.get("SOCGUARD_DEFAULT_PAGE", "dashboard")
 _SPECS = [  # (key, function, title, material icon)
     ("dashboard", page_dashboard, "Dashboard", "space_dashboard"),
     ("test-url", page_inspect, "Test a URL", "search"),
+    ("compare", page_compare, "Compare Models", "compare_arrows"),
     ("batch", page_batch, "Batch Scanner", "upload_file"),
     ("history", page_history, "Scan History", "history"),
     ("evaluation", page_evaluation, "Model Evaluation", "monitoring"),
@@ -1525,6 +1730,6 @@ _SPECS = [  # (key, function, title, material icon)
 ]
 PAGES = {k: st.Page(fn, title=t, icon=f":material/{ic}:", url_path=k, default=(k == _default))
          for k, fn, t, ic in _SPECS}
-pg = st.navigation({"Operations": [PAGES[k] for k in ("dashboard", "test-url", "batch", "history")],
+pg = st.navigation({"Operations": [PAGES[k] for k in ("dashboard", "test-url", "compare", "batch", "history")],
                     "Model and intel": [PAGES[k] for k in ("evaluation", "feeds")]})
 pg.run()

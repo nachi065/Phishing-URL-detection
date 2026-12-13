@@ -1,0 +1,67 @@
+{
+  "schema_version": 1,
+  "model_name": "Random Forest",
+  "model_file": "model.joblib",
+  "features": [
+    "hostname_length",
+    "longest_token_length",
+    "count_dots",
+    "count_hyphens",
+    "count_underscores",
+    "count_digits",
+    "has_ipv4",
+    "has_ipv6",
+    "subdomain_count",
+    "is_shortener",
+    "has_punycode",
+    "risky_tld",
+    "is_hosting_platform",
+    "hostname_entropy",
+    "digit_letter_ratio",
+    "suspicious_keyword_count",
+    "brand_impersonation"
+  ],
+  "scope": "host",
+  "threshold": 0.5,
+  "label_meaning": {
+    "1": "phishing",
+    "0": "legitimate"
+  },
+  "legit_medians": {
+    "hostname_length": 15.0,
+    "longest_token_length": 10.0,
+    "count_dots": 1.0,
+    "count_hyphens": 0.0,
+    "count_underscores": 0.0,
+    "count_digits": 0.0,
+    "has_ipv4": 0.0,
+    "has_ipv6": 0.0,
+    "subdomain_count": 0.0,
+    "is_shortener": 0.0,
+    "has_punycode": 0.0,
+    "risky_tld": 0.0,
+    "is_hosting_platform": 0.0,
+    "hostname_entropy": 3.3502,
+    "digit_letter_ratio": 0.0,
+    "suspicious_keyword_count": 0.0,
+    "brand_impersonation": 0.0
+  },
+  "versions": {
+    "python": "3.14.6",
+    "scikit-learn": "1.9.1",
+    "numpy": "2.5.5",
+    "pandas": "3.1.1",
+    "xgboost": "3.4.1"
+  },
+  "test_metrics": {
+    "accuracy": 0.8135,
+    "precision": 0.9166,
+    "recall": 0.6179,
+    "f1": 0.7382,
+    "f2": 0.661,
+    "roc_auc": 0.8475
+  },
+  "deployed": false,
+  "trained_on_rows": 18775,
+  "balance": "class_weight"
+}

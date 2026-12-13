@@ -39,38 +39,38 @@
   {
     "scope": "full",
     "winner_by_cv_f2": "SVM (RBF)",
-    "best_ensemble": "XGBoost",
+    "best_ensemble": "Random Forest",
     "baseline": "Logistic Regression",
     "alpha": 0.05,
     "corrected_t_tests": {
       "recall": {
-        "mean_diff": 0.0010016434130640794,
-        "t": 0.9503270376127405,
+        "mean_diff": -0.0005007825216711836,
+        "t": -2.666666013585956,
         "df": 4,
-        "p_one_sided": 0.1978798958016957
+        "p_one_sided": 0.971999980956159
       },
       "f1": {
-        "mean_diff": 0.0002548852795581702,
-        "t": 0.5559644552185594,
+        "mean_diff": 0.0011623711328295095,
+        "t": 0.36744029711993564,
         "df": 4,
-        "p_one_sided": 0.30393283332158394
+        "p_one_sided": 0.3659530271555239
       },
       "roc_auc": {
-        "mean_diff": 4.114179440710686e-05,
-        "t": 0.09013848926358822,
+        "mean_diff": 0.00039230846632325455,
+        "t": 0.712249642812523,
         "df": 4,
-        "p_one_sided": 0.46625516120298743
+        "p_one_sided": 0.25782550065343146
       }
     },
     "mcnemar": {
-      "a_right_b_wrong": 71,
-      "a_wrong_b_right": 33,
-      "p_two_sided": 0.000247115841064573
+      "a_right_b_wrong": 15,
+      "a_wrong_b_right": 37,
+      "p_two_sided": 0.003185253447776759
     },
-    "test_recall_diff": 0.0023537660256409687,
+    "test_recall_diff": -0.0005508814102563875,
     "test_recall_diff_95ci": [
-      0.0015083546205542642,
-      0.0032457490939283655
+      -0.001112155793082059,
+      0.0
     ]
   }
 ]

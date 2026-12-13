@@ -1,8 +1,8 @@
 {
   "seed": 42,
   "args": {
-    "data": "/home/user/repo/soc_prototype/data/processed",
-    "out": "/home/user/repo/soc_prototype/outputs",
+    "data": "/home/user/clean/soc_prototype/data/processed",
+    "out": "/home/user/clean/soc_prototype/outputs",
     "sample": false,
     "scopes": [
       "host",
@@ -15,7 +15,8 @@
     "tune": true,
     "tune_rows": 5000,
     "latency_urls": 200,
-    "importance_rows": 5000
+    "importance_rows": 5000,
+    "evasion_urls": 2000
   },
   "train_rows_available": 187751,
   "train_rows_used": 18775,

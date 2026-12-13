@@ -317,3 +317,84 @@ def test_inspect_page_runs_extension_handoff(trained, tmp_path, monkeypatch):
     res = at.session_state["inspect_entry"]["res"]
     assert res["safe_url"] == "http://paypal.com.secure-login.xyz/verify?email=REDACTED"
     assert ba.take_handoff(hid) is None
+
+
+# ------------------------------------------------ comparative prototype and O8
+def test_compare_bundles_saved_for_all_models(trained):
+    from socguard.model_io import load_compare_bundles
+
+    bundles = load_compare_bundles(trained / "models")
+    assert list(bundles) == ["Logistic Regression", "Decision Tree", "Random Forest", "SVM (RBF)", "XGBoost"]
+    assert sum(bool(b.schema.get("deployed")) for b in bundles.values()) == 1
+    deployed = load_bundle(trained / "models").schema["model_name"]
+    assert bundles[deployed].schema["deployed"]
+    for b in bundles.values():
+        p = b.predict_proba(["https://www.wikipedia.org/"])
+        assert 0.0 <= float(p[0]) <= 1.0
+
+
+def test_evasion_rewrites_are_offline_string_edits():
+    from socguard import evasion as ev
+
+    u = "http://secure-login.paypal-verify.xyz/a"
+    assert ev.strip_keywords(u) == "https://paypal.xyz/"
+    assert ev.strip_hyphens_digits("http://pay-pal123.xyz/") == "https://paypal.xyz/"
+    assert ev.drop_subdomains(u) == "https://paypal-verify.xyz/"
+    assert ev.drop_subdomains("http://evil.xyz/") is None          # nothing to drop
+    assert ev.lookalike_chars("http://google.xyz/") == "https://g00g13.xyz/"
+    assert ev.free_hosting(u) == "https://paypal-verify.netlify.app/"
+    assert ev.url_shortener(u).startswith("https://bit.ly/")
+    assert ev.clean_dot_com("http://pay-pal123.xyz/") == "https://paypal.com/"
+    assert ev.strip_keywords("http://192.168.1.10/login") is None   # IP hosts are left alone
+
+
+def test_evasion_report_written(trained):
+    import pandas as pd
+
+    df = pd.read_csv(trained / "reports" / "evasion_host.csv")
+    assert set(df["model"]) == {"Logistic Regression", "Decision Tree", "Random Forest", "SVM (RBF)", "XGBoost"}
+    assert {"recall_original", "recall_rewritten", "evasion_rate", "n"} <= set(df.columns)
+    assert df["recall_rewritten"].between(0, 1).all()
+    assert (trained / "charts" / "evasion_host.png").exists()
+    assert (trained / "reports" / "evasion_host.md").read_text().startswith("# Adversarial-evasion test")
+
+
+def _app_env(monkeypatch, trained, tmp_path, page):
+    for k, v in {"SOCGUARD_OUTPUTS": trained, "SOCGUARD_DB": tmp_path / "audit.db",
+                 "SOCGUARD_INTEL_DB": tmp_path / "intel.db", "SOCGUARD_FEEDS_CONFIG": tmp_path / "feeds.json",
+                 "SOCGUARD_EXT_CONFIG": tmp_path / "e.json", "SOCGUARD_EXT_CACHE": tmp_path / "c.json",
+                 "SOCGUARD_BROWSER_CONFIG": tmp_path / "b.json", "SOCGUARD_DEFAULT_PAGE": page}.items():
+        monkeypatch.setenv(k, str(v))
+    return os.path.join(os.path.dirname(te.__file__), "app.py")
+
+
+def test_compare_page_scores_all_models(trained, tmp_path, monkeypatch):
+    from streamlit.testing.v1 import AppTest
+
+    at = AppTest.from_file(_app_env(monkeypatch, trained, tmp_path, "compare"), default_timeout=60)
+    at.run()
+    assert not at.exception
+    at.text_input(key="cmp_input").set_value("hxxp://paypal.com.secure-login[.]xyz/verify")
+    next(b for b in at.button if "Compare" in b.label).click().run()
+    assert not at.exception
+    info, rows, thr = at.session_state["cmp_result"]
+    assert len(rows) == 5 and info["root_domain"] == "secure-login.xyz"
+    for r in rows:
+        assert r["Verdict"] in {"Phishing", "Legitimate"}
+        assert 0.5 <= r["Confidence"] <= 1.0 and r["Prediction time (ms)"] >= 0
+
+
+def test_public_demo_mode_locks_settings(trained, tmp_path, monkeypatch):
+    from streamlit.testing.v1 import AppTest
+    from socguard.threat_intel import ThreatIntel
+
+    calls = []
+    monkeypatch.setattr(ThreatIntel, "refresh_due", lambda self: calls.append(1) or [])
+    monkeypatch.setenv("SOCLITE_PUBLIC_DEMO", "1")
+    at = AppTest.from_file(_app_env(monkeypatch, trained, tmp_path, "feeds"), default_timeout=60)
+    at.run()
+    assert not at.exception
+    assert calls, "feeds are fetched once at start-up in demo mode"
+    assert any("public demo" in i.value for i in at.info)
+    assert not [t for t in at.text_input if t.key and t.key.startswith("prov_key_")]
+    assert not [t for t in at.toggle if t.key and t.key.startswith("feed_on_")]

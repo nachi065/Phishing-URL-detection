@@ -47,7 +47,7 @@
     "brand_impersonation": 0.0
   },
   "versions": {
-    "python": "3.13.18",
+    "python": "3.14.6",
     "scikit-learn": "1.9.1",
     "numpy": "2.5.5",
     "pandas": "3.1.1",
