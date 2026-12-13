@@ -9,6 +9,11 @@ What this module does
    * UCI PhiUSIIL Phishing URL dataset: CSV with "URL" and "label" columns,
      where label 1 = legitimate and 0 = phishing. It is converted to this
      project's convention below.
+   * Legitimate sub-domain hosts from a top-sites list (Cisco Umbrella top-1m
+     holds full host names such as mail.example.com). Added with
+     --legit-hosts to correct a bias of PhiUSIIL, whose legitimate URLs are
+     almost all bare www.<domain> home pages: without them a model learns
+     "any sub-domain = phishing" (see load_legit_subdomain_hosts).
    * A synthetic generator ("sample mode") so the whole pipeline can be run and
      tested offline before the real feeds are downloaded. Synthetic results
      prove the code works; they must NOT be reported as research findings.
@@ -71,6 +76,9 @@ _GROUP_EXTRACT = tldextract.TLDExtract(suffix_list_urls=(), cache_dir=None,
                                        include_psl_private_domains=True)
 
 
+_PLATFORMS_BY_LENGTH = sorted(HOSTING_PLATFORMS, key=len, reverse=True)
+
+
 # ================================================================ loaders
 def _frame(urls, label: int, source: str) -> pd.DataFrame:
     return pd.DataFrame({"url": list(urls), "label": label, "source": source})
@@ -99,6 +107,54 @@ def load_tranco(path: str | Path, top_n: int | None = None,
         df = df.head(top_n)
     urls = [url_template.format(domain=d.strip().lower()) for d in df["domain"]]
     return _frame(urls, LEGITIMATE, source)
+
+
+def load_legit_subdomain_hosts(path: str | Path, top_n: int = 200_000, max_per_domain: int = 3,
+                               limit: int | None = 40_000, exclude_groups: set | None = None,
+                               seed: int = SEED, source: str = "umbrella") -> pd.DataFrame:
+    """Legitimate host names WITH a sub-domain, from a 'rank,host' top-sites list.
+
+    Why: PhiUSIIL's legitimate URLs are almost all bare www.<domain> home
+    pages (about 3% have another sub-domain, against about 49% of its phishing
+    URLs), so models trained on it flag ordinary company hosts such as
+    crm.example.com. Popular hosts with real sub-domains correct that bias.
+
+    Filters, so the added rows are as trustworthy as a popularity list allows:
+      * only the top `top_n` ranks;
+      * only hosts with a sub-domain other than www (the bias being fixed);
+      * no IP addresses, URL shorteners or free hosting / user-content
+        platforms (a popular platform does not vouch for its tenants' pages);
+      * no registered domain in `exclude_groups` (domains labelled phishing in
+        the other sources);
+      * at most `max_per_domain` hosts per registered domain, so a few CDNs do
+        not dominate;
+      * then a seeded random sample of at most `limit` hosts.
+    Limitation for the report: popularity is not proof of legitimacy, and the
+    rows are host names without paths.
+    """
+    df = pd.read_csv(path, header=None, names=["rank", "host"], dtype=str, compression="infer")
+    df["rank"] = pd.to_numeric(df["rank"], errors="coerce")
+    df = df.dropna(subset=["rank", "host"]).sort_values("rank").head(top_n)
+    exclude_groups = exclude_groups or set()
+    platforms = set(HOSTING_PLATFORMS) | set(SHORTENERS)
+    keep, per_group = [], {}
+    for host in df["host"].str.strip().str.lower():
+        try:
+            p = parse_url("https://" + host + "/")
+        except ValueError:
+            continue
+        if p.ip_version or not p.subdomain:
+            continue
+        if p.root_domain in platforms or any(p.host == d or p.host.endswith("." + d) for d in platforms):
+            continue
+        g = group_key("https://" + host + "/")
+        if g in exclude_groups or per_group.get(g, 0) >= max_per_domain:
+            continue
+        per_group[g] = per_group.get(g, 0) + 1
+        keep.append(f"https://{p.host}/")
+    if limit and len(keep) > limit:
+        keep = random.Random(seed).sample(keep, limit)
+    return _frame(keep, LEGITIMATE, source)
 
 
 def load_phiusiil(path: str | Path, url_col: str = "URL", label_col: str = "label") -> pd.DataFrame:
@@ -209,6 +265,13 @@ def group_key(url: str) -> str:
     p = parse_url(url)
     if p.ip_version:
         return p.host
+    # Free hosting / site-builder platforms missing from the PSL private section
+    # (e.g. weeblysite.com): each tenant is a different owner, so the tenant
+    # label + platform is the group, as the PSL does for github.io.
+    for plat in _PLATFORMS_BY_LENGTH:
+        if p.host.endswith("." + plat):
+            tenant = p.host[: -len(plat) - 1].split(".")[-1]
+            return f"{tenant}.{plat}"
     ext = _GROUP_EXTRACT(p.host)
     return f"{ext.domain}.{ext.suffix}" if ext.domain and ext.suffix else p.host
 
@@ -414,7 +477,8 @@ def make_model_pipeline(estimator, balance: str = "class_weight", scale: bool = 
 def build_dataset(*, sample: bool = False, n_sample: int = 4000,
                   openphish: str | None = None, tranco: str | None = None,
                   tranco_top: int | None = None, phiusiil: str | None = None,
-                  phiusiil_as_main: bool = False, out_dir: str | Path = "data/processed",
+                  phiusiil_as_main: bool = False, legit_hosts: str | None = None,
+                  legit_hosts_limit: int = 40_000, legit_hosts_top: int = 200_000, out_dir: str | Path = "data/processed",
                   test_size: float = 0.2, seed: int = SEED) -> dict:
     """Load -> clean -> grouped split -> audits -> save CSVs and a JSON report.
 
@@ -434,6 +498,17 @@ def build_dataset(*, sample: bool = False, n_sample: int = 4000,
         parts.append(load_tranco(tranco, top_n=tranco_top))
     if phiusiil and phiusiil_as_main:
         parts.append(load_phiusiil(phiusiil))
+    if legit_hosts:
+        phish_groups = set()
+        for part in parts:
+            ph = part[part["label"] == PHISHING]["url"]
+            for u in ph:
+                try:
+                    phish_groups.add(group_key(u))
+                except ValueError:
+                    pass
+        parts.append(load_legit_subdomain_hosts(legit_hosts, top_n=legit_hosts_top, limit=legit_hosts_limit,
+                                                exclude_groups=phish_groups, seed=seed))
     if not parts:
         raise SystemExit("No data: use --sample, or give --openphish/--tranco or --phiusiil --phiusiil-as-main.")
 
@@ -473,13 +548,18 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--phiusiil", help="path to PhiUSIIL_Phishing_URL_Dataset.csv")
     ap.add_argument("--phiusiil-as-main", action="store_true",
                     help="train/test on PhiUSIIL instead of using it as external validation")
+    ap.add_argument("--legit-hosts", help="top-sites 'rank,host' list (e.g. Cisco Umbrella top-1m zip): adds "
+                                          "legitimate hosts with sub-domains to correct the PhiUSIIL bias")
+    ap.add_argument("--legit-hosts-limit", type=int, default=40_000)
+    ap.add_argument("--legit-hosts-top", type=int, default=200_000, help="use only the top N ranks of the list")
     ap.add_argument("--out", default="data/processed")
     ap.add_argument("--test-size", type=float, default=0.2)
     ap.add_argument("--seed", type=int, default=SEED)
     a = ap.parse_args(argv)
     rep = build_dataset(sample=a.sample, n_sample=a.n_sample, openphish=a.openphish,
                         tranco=a.tranco, tranco_top=a.tranco_top, phiusiil=a.phiusiil,
-                        phiusiil_as_main=a.phiusiil_as_main, out_dir=a.out,
+                        phiusiil_as_main=a.phiusiil_as_main, legit_hosts=a.legit_hosts,
+                        legit_hosts_limit=a.legit_hosts_limit, legit_hosts_top=a.legit_hosts_top, out_dir=a.out,
                         test_size=a.test_size, seed=a.seed)
     print(json.dumps(rep, indent=2))
 

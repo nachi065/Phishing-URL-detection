@@ -1,13 +1,13 @@
 {
-  "generated_utc": "2026-11-20T15:04:59Z",
+  "generated_utc": "2026-12-13T17:14:35Z",
   "model": "XGBoost",
   "scope": "host",
   "threshold": 0.5,
   "phishing_urls": 1000,
   "legit_homepages": 1000,
-  "recall_on_feed_phishing": 0.643,
-  "false_positive_rate_on_popular": 0.295,
-  "precision": 0.6855,
+  "recall_on_feed_phishing": 0.536,
+  "false_positive_rate_on_popular": 0.246,
+  "precision": 0.6854,
   "feeds": [
     {
       "feed": "Phishing.Database ACTIVE",

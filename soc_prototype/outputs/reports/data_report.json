@@ -2,31 +2,32 @@
   "seed": 42,
   "test_size_requested": 0.2,
   "cleaning": {
-    "input_rows": 235795,
+    "input_rows": 275795,
     "dropped_empty_or_too_long": 0,
     "dropped_unparseable": 0,
-    "dropped_exact_duplicates": 1104,
+    "dropped_exact_duplicates": 1106,
     "dropped_label_conflicts": 2,
     "groups_with_both_labels": 105,
-    "output_rows": 234689,
+    "output_rows": 274687,
     "class_counts": {
-      "legitimate": 134849,
+      "legitimate": 174847,
       "phishing": 99840
     },
     "source_counts": {
-      "phiusiil": 234689
+      "phiusiil": 234689,
+      "umbrella": 39998
     }
   },
   "leakage_audit": {
     "shared_groups": 0,
     "shared_hosts": 0,
     "shared_urls": 0,
-    "train_rows": 187751,
-    "test_rows": 46938,
-    "train_groups": 158163,
-    "test_groups": 39545,
-    "train_phishing_share": 0.4254,
-    "test_phishing_share": 0.4254
+    "train_rows": 219749,
+    "test_rows": 54938,
+    "train_groups": 179712,
+    "test_groups": 44926,
+    "train_phishing_share": 0.3635,
+    "test_phishing_share": 0.3635
   },
   "shortcut_audit": {
     "https": {
@@ -35,7 +36,7 @@
     },
     "www": {
       "phishing_share": 0.417,
-      "legitimate_share": 1.0
+      "legitimate_share": 0.772
     },
     "has_path": {
       "phishing_share": 0.271,
@@ -50,8 +51,7 @@
       "legitimate": 27.0
     },
     "flagged_shortcuts": [
-      "https",
-      "www"
+      "https"
     ],
     "recommendation": "Report host-scope features as the main result and full-URL scope as a comparison."
   }

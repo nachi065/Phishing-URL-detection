@@ -202,6 +202,11 @@ def load_bundle(model_dir: str | Path) -> ModelBundle:
         model.load_model(str(d / schema["model_file"]))
     else:
         model = joblib.load(d / schema["model_file"])
+        # Random Forest was trained with n_jobs=-1. For the one-URL predictions the
+        # app makes, starting worker threads costs more than it saves (about
+        # 60-95 ms per URL), so the loaded model predicts on one thread.
+        if getattr(model, "n_jobs", None) not in (None, 1):
+            model.n_jobs = 1
     return ModelBundle(model=model, scaler=scaler, schema=schema)
 
 

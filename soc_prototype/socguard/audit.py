@@ -26,7 +26,7 @@ CREATE TABLE IF NOT EXISTS scans (
     phishing_probability REAL,
     model_name TEXT,
     model_scope TEXT,
-    verdict_source TEXT,              -- 'ml', 'feed', 'ml+feed', 'external' or 'ml+external'
+    verdict_source TEXT,              -- 'ml', 'feed', 'ml+feed', 'ml+age', 'external' or 'ml+external'
     ml_verdict TEXT,                  -- the ML model's own verdict before feeds/external evidence
     threshold REAL,                   -- decision threshold used for this scan
     external TEXT                     -- JSON list of {provider, status} from external services, or NULL

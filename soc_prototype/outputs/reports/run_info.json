@@ -9,6 +9,7 @@
       "full"
     ],
     "deploy_scope": "host",
+    "deploy_model": "XGBoost",
     "balance": "class_weight",
     "folds": 5,
     "max_train": 20000,
@@ -18,19 +19,21 @@
     "importance_rows": 5000,
     "evasion_urls": 2000
   },
-  "train_rows_available": 187751,
-  "train_rows_used": 18775,
-  "test_rows": 46938,
+  "train_rows_available": 219749,
+  "train_rows_used": 19978,
+  "test_rows": 54938,
   "external_rows": 0,
   "sources": {
-    "phiusiil": 187751
+    "phiusiil": 187779,
+    "umbrella": 31970
   },
   "deployed": {
     "scope": "host",
-    "model": "XGBoost"
+    "model": "XGBoost",
+    "rule_winner": "Random Forest"
   },
   "winners": {
-    "host": "XGBoost",
-    "full": "SVM (RBF)"
+    "host": "Random Forest",
+    "full": "XGBoost"
   }
 }

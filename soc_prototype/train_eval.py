@@ -26,6 +26,11 @@ with the highest mean cross-validated F2-score. F2 weights recall twice as much
 as precision, which matches the project's priority (missing a phishing URL is
 worse than a false alarm) without rewarding a model that flags everything.
 The test set is NOT used to choose the model, so test scores stay unbiased.
+--deploy-model overrides the rule for the deployed bundle only (the hypothesis
+tests and the reported rule winner are unchanged). The committed run uses
+--deploy-model XGBoost: its CV F2 was within 0.01 of the rule winner (Random
+Forest), it had the best test F1 and ROC-AUC, fewer false alarms on real company
+sub-domains, exact TreeSHAP explanations and faster single-URL scoring.
 
 Run:  python train_eval.py                 (after building data/processed)
       python train_eval.py --sample        (synthetic smoke test, offline)
@@ -424,6 +429,7 @@ def run_scope(scope, train, test, external, args, charts_dir, reports_dir):
 
     # ---- selection + hypothesis tests
     winner = max(cv_scores, key=lambda n: (np.mean(cv_scores[n]["f2"]), np.mean(cv_scores[n]["recall"])))
+    deployed = args.deploy_model if args.deploy_model in cv_scores else winner
     best_ens = max(ENSEMBLES, key=lambda n: (np.mean(cv_scores[n]["f2"]), np.mean(cv_scores[n]["recall"])))
     n_tr = len(train) * (args.folds - 1) / args.folds
     n_te = len(train) / args.folds
@@ -431,7 +437,7 @@ def run_scope(scope, train, test, external, args, charts_dir, reports_dir):
              for m in ("recall", "f1", "roc_auc")}
     mcn = mcnemar_exact(yte, results[best_ens]["pred"], results[BASELINE]["pred"])
     ci = bootstrap_diff_ci(yte, results[best_ens]["pred"], results[BASELINE]["pred"])
-    hyp = {"scope": scope, "winner_by_cv_f2": winner, "best_ensemble": best_ens,
+    hyp = {"scope": scope, "winner_by_cv_f2": winner, "deployed": deployed, "best_ensemble": best_ens,
            "baseline": BASELINE, "alpha": ALPHA, "corrected_t_tests": tests, "mcnemar": mcn,
            "test_recall_diff": results[best_ens]["test"]["recall"] - results[BASELINE]["test"]["recall"],
            "test_recall_diff_95ci": ci}
@@ -447,14 +453,14 @@ def run_scope(scope, train, test, external, args, charts_dir, reports_dir):
                    f"Recall in each cross-validation fold ({scope} features)")
     n_imp = min(len(Xte), args.importance_rows)
     sub = Xte.sample(n=n_imp, random_state=SEED) if n_imp < len(Xte) else Xte
-    pi = permutation_importance(results[winner]["pipe"], sub, yte[sub.index], scoring="roc_auc",
+    pi = permutation_importance(results[deployed]["pipe"], sub, yte[sub.index], scoring="roc_auc",
                                 n_repeats=5, random_state=SEED, n_jobs=1)
     imp = pd.DataFrame({"feature": feats, "importance_mean": pi.importances_mean,
                         "importance_std": pi.importances_std}).sort_values("importance_mean", ascending=False)
     imp.to_csv(reports_dir / f"feature_importance_{scope}.csv", index=False)
     chart_importance(imp, charts_dir / f"feature_importance_{scope}.png",
-                     f"Top 15 features, permutation importance ({winner}, {scope})")
-    return {"bench": bench, "results": results, "hyp": hyp, "winner": winner,
+                     f"Top 15 features, permutation importance ({deployed}, {scope})")
+    return {"bench": bench, "results": results, "hyp": hyp, "winner": winner, "deployed": deployed,
             "Xtr": Xtr, "ytr": ytr, "feats": feats}
 
 
@@ -486,7 +492,9 @@ def hypothesis_markdown(hyps: list[dict]) -> str:
                 f"Test-set recall difference: {h['test_recall_diff']:+.4f} "
                 f"(95 % bootstrap CI {lo:+.5f} to {hi:+.5f}; an interval that includes 0 means "
                 "no clear recall difference on the test set).", "",
-                f"Deployed-model rule (highest mean CV F2): **{h['winner_by_cv_f2']}**.", ""]
+                f"Deployed-model rule (highest mean CV F2): **{h['winner_by_cv_f2']}**."
+                + (f" Deployed instead by explicit choice (--deploy-model): **{h['deployed']}**."
+                   if h.get("deployed", h["winner_by_cv_f2"]) != h["winner_by_cv_f2"] else ""), ""]
     out += ["### Notes for the report", "",
             "* With 5 folds the t-test has only 4 degrees of freedom, so it has low power: "
             "a real but small difference may not reach significance.",
@@ -506,6 +514,9 @@ def main(argv=None):
     ap.add_argument("--sample", action="store_true", help="build the synthetic dataset first")
     ap.add_argument("--scopes", nargs="+", default=["host", "full"], choices=["host", "full"])
     ap.add_argument("--deploy-scope", default="host", choices=["host", "full"])
+    ap.add_argument("--deploy-model", default=None,
+                    help="deploy this model instead of the CV-F2 winner (e.g. XGBoost); "
+                         "hypothesis tests are unchanged")
     ap.add_argument("--balance", default="class_weight", choices=["class_weight", "smote", "none"])
     ap.add_argument("--folds", type=int, default=5)
     ap.add_argument("--max-train", type=int, default=20000,
@@ -545,20 +556,20 @@ def main(argv=None):
 
     dep = runs.get(args.deploy_scope) or next(iter(runs.values()))
     dscope = args.deploy_scope if args.deploy_scope in runs else next(iter(runs))
-    pipe = dep["results"][dep["winner"]]["pipe"]
+    pipe = dep["results"][dep["deployed"]]["pipe"]
     legit_medians = dep["Xtr"][dep["ytr"] == 0].median()
     save_bundle(models, pipe.named_steps["clf"], pipe.named_steps["scaler"],
-                model_name=dep["winner"], features=dep["feats"], scope=dscope, threshold=0.5,
+                model_name=dep["deployed"], features=dep["feats"], scope=dscope, threshold=0.5,
                 legit_medians=legit_medians.to_dict(),
-                extra={"test_metrics": {k: round(v, 4) for k, v in dep["results"][dep["winner"]]["test"].items()},
+                extra={"test_metrics": {k: round(v, 4) for k, v in dep["results"][dep["deployed"]]["test"].items()},
                        "best_params": {k: (v if isinstance(v, (int, float, str)) or v is None else str(v))
-                                       for k, v in dep["results"][dep["winner"]]["best_params"].items()},
+                                       for k, v in dep["results"][dep["deployed"]]["best_params"].items()},
                        "trained_on_rows": len(train), "balance": args.balance})
     run_info = {"seed": SEED, "args": vars(args), "train_rows_available": len(train_full),
                 "train_rows_used": len(train), "test_rows": len(test),
                 "external_rows": 0 if external is None else len(external),
                 "sources": train_full["source"].value_counts().to_dict(),
-                "deployed": {"scope": dscope, "model": dep["winner"]},
+                "deployed": {"scope": dscope, "model": dep["deployed"], "rule_winner": dep["winner"]},
                 "winners": {s: r["winner"] for s, r in runs.items()}}
     (reports / "run_info.json").write_text(json.dumps(run_info, indent=2, default=str), encoding="utf-8")
     # ---- every model, for the side-by-side comparison page
@@ -569,7 +580,7 @@ def main(argv=None):
                     model_name=name, features=dep["feats"], scope=dscope, threshold=0.5,
                     legit_medians=legit_medians.to_dict(),
                     extra={"test_metrics": {k: round(v, 4) for k, v in r["test"].items()},
-                           "deployed": name == dep["winner"], "trained_on_rows": len(train),
+                           "deployed": name == dep["deployed"], "trained_on_rows": len(train),
                            "balance": args.balance})
     # ---- adversarial-evasion test (O8) on phishing URLs the models have never seen
     phish = test.loc[test["label"] == 1, "url"]
@@ -586,7 +597,7 @@ def main(argv=None):
     chart_evasion(ev, charts / f"evasion_{dscope}.png",
                   f"Detection rate after attacker rewrites ({dscope} features)")
     print(f"evasion test: {len(phish):,} phishing URLs, {ev['perturbation'].nunique()} rewrites")
-    print(f"\nDeployed model: {dep['winner']} ({dscope} features) -> {models}")
+    print(f"\nDeployed model: {dep['deployed']} ({dscope} features) -> {models}")
     print(f"Reports -> {reports}\nCharts  -> {charts}")
 
 
