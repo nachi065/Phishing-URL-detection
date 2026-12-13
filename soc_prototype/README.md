@@ -226,7 +226,7 @@ Effect on the 52 company hosts, flagged before → after: Logistic Regression 51
 * The same features and preprocessing (a StandardScaler inside each fold) are used for every model: Logistic Regression, Decision Tree, Random Forest, SVM (RBF) and XGBoost.
 * Light tuning uses a small grid with the same stratified, domain-grouped 5-fold CV (synopsis step 4.5) on a 5,000-row grouped subsample, optimising F1.
 * The models are then compared with 5-fold stratified, domain-grouped CV, and evaluated once on the untouched hold-out test set.
-* **Model selection:** the deployed model has the highest mean CV F2-score. F2 counts recall twice as much as precision, and the test set is not used to choose.
+* **Model selection:** the rule picks the model with the highest mean CV F2-score. F2 counts recall twice as much as precision, and the test set is not used to choose. `--deploy-model <name>` deploys another model instead; the rule winner and the hypothesis tests are still reported.
 * **Hypothesis tests:** the better ensemble (Random Forest or XGBoost) is compared with the Logistic Regression baseline using:
   * the corrected resampled t-test on the CV folds (Nadeau and Bengio, 2003),
   * the exact McNemar test on the test set (Dietterich, 1998),
@@ -247,9 +247,9 @@ Host-name features (deployed scope), hold-out test set:
 |---|---|---|---|---|---|
 | Logistic Regression | 0.612 | 0.895 | 0.551 | 0.682 | 0.797 |
 | Decision Tree | 0.625 | 0.889 | 0.557 | 0.685 | 0.802 |
-| **Random Forest (deployed)** | **0.649** | 0.846 | 0.592 | 0.696 | 0.820 |
+| Random Forest (F2 rule winner) | **0.649** | 0.846 | 0.592 | 0.696 | 0.820 |
 | SVM (RBF) | 0.606 | 0.954 | 0.527 | 0.679 | 0.792 |
-| XGBoost | 0.643 | 0.869 | 0.586 | 0.700 | 0.822 |
+| **XGBoost (deployed)** | 0.643 | 0.869 | 0.586 | 0.700 | 0.822 |
 
 Full-URL features: XGBoost has the best CV F2 (test recall 0.982, F1 0.989, ROC-AUC 0.997).
 
@@ -257,10 +257,10 @@ How to read this:
 
 * The gap between host and full-URL scope is the dataset shortcut found by the audit, not real detection skill. The host-name result is the honest one.
 * Host-scope recall is lower than in the PhiUSIIL-only run (0.68 for XGBoost) because "has a sub-domain" no longer gives the answer away. The test set now contains real company sub-domains.
-* Random Forest is deployed by the pre-set rule (highest mean CV F2). XGBoost is close behind (0.643) and has the best test F1 and ROC-AUC.
+* The pre-set rule (highest mean CV F2) picks Random Forest, but **XGBoost is deployed** (`python train_eval.py --deploy-model XGBoost`). Reasons: its CV F2 is within 0.006 of Random Forest's, it has the best test F1 and ROC-AUC, it flagged 13 rather than 27 of 52 real company sub-domains, its explanations are exact TreeSHAP values (Random Forest's are approximate) and it scores one URL in about 3 ms.
 * In the CV t-tests, Random Forest beat the Logistic Regression baseline on recall (+0.045, one-sided p = 0.008) and ROC-AUC (p = 0.004), but not on F1 (p = 0.16). McNemar found no difference in overall test-set error rates (p = 0.48).
 
-The full numbers are in `outputs/reports/`. The benchmark's single-URL latency for Random Forest (about 87 ms) was measured with `n_jobs=-1`; the app loads it with one thread, which took about 17 ms per URL on the build machine.
+The full numbers are in `outputs/reports/`. The benchmark's single-URL latency for Random Forest (about 87 ms) was measured with `n_jobs=-1`; the app loads Random Forest with one thread (Compare Models page), which took about 17 to 21 ms per URL on the build machine.
 
 ## Threat-intel feeds (socguard/threat_intel.py, Threat Intelligence page)
 
@@ -279,9 +279,9 @@ The app can check URLs against local copies of public feeds, alongside the ML sc
   * **Domain age:** if the ML model says phishing and the registered domain is at least 365 days old (RDAP), the verdict becomes *needs review* (decided by "ML + domain age"). Most phishing domains are days or weeks old, but an old domain can still be compromised, so a person decides. Free-hosting and shortener domains are excluded, because the platform's age says nothing about its tenants. Unknown age (lookup failed, TLD without RDAP, check switched off) changes nothing. Only flagged URLs are looked up, each registered domain once per batch (at most 200 per batch), cached for 7 days.
 * **Live test:** the ML model alone scores fresh feed URLs against popular home pages, with domains used in training excluded. Feed matching is off during the test, so the feed is not tested against itself.
 
-Live test on 2026-12-13 with the deployed Random Forest (1,000 Phishing.Database URLs against 1,000 Umbrella home pages, feeds downloaded on 2026-11-20, training domains excluded):
+Live test on 2026-12-13 with the deployed XGBoost (1,000 Phishing.Database URLs against 1,000 Umbrella home pages, feeds downloaded on 2026-11-20, training domains excluded):
 
-* Recall was 53.5% and precision 69.7%; the false-alarm rate on popular home pages was 23.3%.
+* Recall was 53.6% and precision 68.5%; the false-alarm rate on popular home pages was 24.6% (Random Forest: 53.5% and 23.3%).
 * The earlier PhiUSIIL-only XGBoost (2026-11-20) had 64.3% recall and 29.5% false alarms on the same kind of test.
 
 The model still does not transfer well to live data. Fewer false alarms came at the cost of recall, which is why the app combines it with feeds and the domain-age check.

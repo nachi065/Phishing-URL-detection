@@ -897,6 +897,10 @@ def page_evaluation():
         df[c] = raw[c].map(_mean)
     best = lambda c, low=False: df.loc[(df[c].idxmin() if low else df[c].idxmax()), "Model"]  # noqa: E731
     lat = "Latency ms/URL (single, end-to-end)"
+    try:
+        _rule_winner = json.loads((REPORTS / "run_info.json").read_text(encoding="utf-8"))["deployed"].get("rule_winner")
+    except (OSError, ValueError, KeyError, AttributeError):
+        _rule_winner = None
     ui.kpi_tiles([
         {"label": "Best test recall", "value": f"{df['Test Recall'].max():.3f}", "note": best("Test Recall"),
          "tone": "accent"},
@@ -905,7 +909,9 @@ def page_evaluation():
          "tone": "accent"},
         {"label": "Fastest single URL", "value": f"{df[lat].min():.2f} ms", "note": best(lat, low=True),
          "tone": "accent"},
-        {"label": "Deployed (highest CV F2)", "value": sch["model_name"], "note": f"{sch['scope']} scope"}])
+        {"label": "Deployed model", "value": sch["model_name"],
+         "note": f"{sch['scope']} scope" + ("" if not _rule_winner or _rule_winner == sch["model_name"]
+                                            else f"; F2 rule picked {_rule_winner}")}])
 
     ui.section("Side-by-side comparison")
     pct = lambda name: st.column_config.ProgressColumn(name, min_value=0.0, max_value=1.0, format="%.3f")  # noqa: E731

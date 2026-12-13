@@ -9,6 +9,7 @@
       "full"
     ],
     "deploy_scope": "host",
+    "deploy_model": "XGBoost",
     "balance": "class_weight",
     "folds": 5,
     "max_train": 20000,
@@ -28,7 +29,8 @@
   },
   "deployed": {
     "scope": "host",
-    "model": "Random Forest"
+    "model": "XGBoost",
+    "rule_winner": "Random Forest"
   },
   "winners": {
     "host": "Random Forest",

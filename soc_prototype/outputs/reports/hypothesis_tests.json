@@ -2,6 +2,7 @@
   {
     "scope": "host",
     "winner_by_cv_f2": "Random Forest",
+    "deployed": "XGBoost",
     "best_ensemble": "Random Forest",
     "baseline": "Logistic Regression",
     "alpha": 0.05,
@@ -39,6 +40,7 @@
   {
     "scope": "full",
     "winner_by_cv_f2": "XGBoost",
+    "deployed": "XGBoost",
     "best_ensemble": "XGBoost",
     "baseline": "Logistic Regression",
     "alpha": 0.05,

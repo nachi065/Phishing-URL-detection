@@ -61,7 +61,7 @@
     "f2": 0.6269,
     "roc_auc": 0.8219
   },
-  "deployed": false,
+  "deployed": true,
   "trained_on_rows": 19978,
   "balance": "class_weight"
 }

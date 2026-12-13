@@ -1,36 +1,36 @@
 perturbation,description,model,n,recall_original,recall_rewritten,evasion_rate,seconds
-strip_keywords,"Remove lure words (login, secure, verify, account, ...) from the host name",Logistic Regression,154,0.8961,0.6623,0.2681,0.045
-strip_keywords,"Remove lure words (login, secure, verify, account, ...) from the host name",Decision Tree,154,0.8571,0.6558,0.2424,0.052
-strip_keywords,"Remove lure words (login, secure, verify, account, ...) from the host name",Random Forest,154,0.7857,0.7403,0.157,0.249
-strip_keywords,"Remove lure words (login, secure, verify, account, ...) from the host name",SVM (RBF),154,0.6948,0.5584,0.2056,0.137
-strip_keywords,"Remove lure words (login, secure, verify, account, ...) from the host name",XGBoost,154,0.8052,0.7013,0.2339,0.044
-strip_hyphens_digits,Remove hyphens and digits from the host name,Logistic Regression,974,0.7207,0.6201,0.141,0.222
-strip_hyphens_digits,Remove hyphens and digits from the host name,Decision Tree,974,0.7248,0.6776,0.1218,0.255
-strip_hyphens_digits,Remove hyphens and digits from the host name,Random Forest,974,0.7793,0.6674,0.195,0.476
-strip_hyphens_digits,Remove hyphens and digits from the host name,SVM (RBF),974,0.6786,0.6068,0.1074,0.737
-strip_hyphens_digits,Remove hyphens and digits from the host name,XGBoost,974,0.7782,0.6715,0.1913,0.247
-drop_subdomains,Keep only the registered domain (drop every sub-domain),Logistic Regression,1023,0.7429,0.6618,0.1105,0.192
-drop_subdomains,Keep only the registered domain (drop every sub-domain),Decision Tree,1023,0.738,0.6598,0.1205,0.188
-drop_subdomains,Keep only the registered domain (drop every sub-domain),Random Forest,1023,0.7488,0.697,0.1097,0.503
-drop_subdomains,Keep only the registered domain (drop every sub-domain),SVM (RBF),1023,0.6891,0.6618,0.0496,0.777
-drop_subdomains,Keep only the registered domain (drop every sub-domain),XGBoost,1023,0.738,0.6891,0.1007,0.219
-lookalike_chars,"Swap letters for look-alike digits in the domain (o to 0, l to 1, e to 3)",Logistic Regression,1865,0.5496,0.5544,0.3922,0.438
-lookalike_chars,"Swap letters for look-alike digits in the domain (o to 0, l to 1, e to 3)",Decision Tree,1865,0.5544,0.5051,0.4681,0.435
-lookalike_chars,"Swap letters for look-alike digits in the domain (o to 0, l to 1, e to 3)",Random Forest,1865,0.5855,0.7298,0.25,0.668
-lookalike_chars,"Swap letters for look-alike digits in the domain (o to 0, l to 1, e to 3)",SVM (RBF),1865,0.5196,0.466,0.5893,1.53
-lookalike_chars,"Swap letters for look-alike digits in the domain (o to 0, l to 1, e to 3)",XGBoost,1865,0.5802,0.7292,0.2828,0.415
-free_hosting,Move the page to a sub-domain of a free hosting platform (netlify.app),Logistic Regression,1983,0.5502,1.0,0.0,0.416
-free_hosting,Move the page to a sub-domain of a free hosting platform (netlify.app),Decision Tree,1983,0.5552,1.0,0.0,0.411
-free_hosting,Move the page to a sub-domain of a free hosting platform (netlify.app),Random Forest,1983,0.5915,1.0,0.0,0.786
-free_hosting,Move the page to a sub-domain of a free hosting platform (netlify.app),SVM (RBF),1983,0.5209,1.0,0.0,1.465
-free_hosting,Move the page to a sub-domain of a free hosting platform (netlify.app),XGBoost,1983,0.583,1.0,0.0,0.424
-url_shortener,Hide the URL behind a public URL shortener (bit.ly),Logistic Regression,2000,0.554,1.0,0.0,0.379
-url_shortener,Hide the URL behind a public URL shortener (bit.ly),Decision Tree,2000,0.559,1.0,0.0,0.369
-url_shortener,Hide the URL behind a public URL shortener (bit.ly),Random Forest,2000,0.595,1.0,0.0,0.559
-url_shortener,Hide the URL behind a public URL shortener (bit.ly),SVM (RBF),2000,0.525,1.0,0.0,1.33
-url_shortener,Hide the URL behind a public URL shortener (bit.ly),XGBoost,2000,0.5865,1.0,0.0,0.373
-clean_dot_com,"Re-register as a short, letters-only .com name",Logistic Regression,1885,0.5385,0.0822,0.8512,0.376
-clean_dot_com,"Re-register as a short, letters-only .com name",Decision Tree,1885,0.5438,0.0721,0.8693,0.389
-clean_dot_com,"Re-register as a short, letters-only .com name",Random Forest,1885,0.5761,0.0939,0.8582,0.592
-clean_dot_com,"Re-register as a short, letters-only .com name",SVM (RBF),1885,0.5098,0.0743,0.8585,1.366
-clean_dot_com,"Re-register as a short, letters-only .com name",XGBoost,1885,0.5698,0.0822,0.8585,0.406
+strip_keywords,"Remove lure words (login, secure, verify, account, ...) from the host name",Logistic Regression,154,0.8961,0.6623,0.2681,0.039
+strip_keywords,"Remove lure words (login, secure, verify, account, ...) from the host name",Decision Tree,154,0.8571,0.6558,0.2424,0.037
+strip_keywords,"Remove lure words (login, secure, verify, account, ...) from the host name",Random Forest,154,0.7857,0.7403,0.157,0.253
+strip_keywords,"Remove lure words (login, secure, verify, account, ...) from the host name",SVM (RBF),154,0.6948,0.5584,0.2056,0.125
+strip_keywords,"Remove lure words (login, secure, verify, account, ...) from the host name",XGBoost,154,0.8052,0.7013,0.2339,0.039
+strip_hyphens_digits,Remove hyphens and digits from the host name,Logistic Regression,974,0.7207,0.6201,0.141,0.202
+strip_hyphens_digits,Remove hyphens and digits from the host name,Decision Tree,974,0.7248,0.6776,0.1218,0.208
+strip_hyphens_digits,Remove hyphens and digits from the host name,Random Forest,974,0.7793,0.6674,0.195,0.526
+strip_hyphens_digits,Remove hyphens and digits from the host name,SVM (RBF),974,0.6786,0.6068,0.1074,0.726
+strip_hyphens_digits,Remove hyphens and digits from the host name,XGBoost,974,0.7782,0.6715,0.1913,0.208
+drop_subdomains,Keep only the registered domain (drop every sub-domain),Logistic Regression,1023,0.7429,0.6618,0.1105,0.201
+drop_subdomains,Keep only the registered domain (drop every sub-domain),Decision Tree,1023,0.738,0.6598,0.1205,0.226
+drop_subdomains,Keep only the registered domain (drop every sub-domain),Random Forest,1023,0.7488,0.697,0.1097,0.535
+drop_subdomains,Keep only the registered domain (drop every sub-domain),SVM (RBF),1023,0.6891,0.6618,0.0496,0.789
+drop_subdomains,Keep only the registered domain (drop every sub-domain),XGBoost,1023,0.738,0.6891,0.1007,0.254
+lookalike_chars,"Swap letters for look-alike digits in the domain (o to 0, l to 1, e to 3)",Logistic Regression,1865,0.5496,0.5544,0.3922,0.48
+lookalike_chars,"Swap letters for look-alike digits in the domain (o to 0, l to 1, e to 3)",Decision Tree,1865,0.5544,0.5051,0.4681,0.42
+lookalike_chars,"Swap letters for look-alike digits in the domain (o to 0, l to 1, e to 3)",Random Forest,1865,0.5855,0.7298,0.25,0.74
+lookalike_chars,"Swap letters for look-alike digits in the domain (o to 0, l to 1, e to 3)",SVM (RBF),1865,0.5196,0.466,0.5893,1.532
+lookalike_chars,"Swap letters for look-alike digits in the domain (o to 0, l to 1, e to 3)",XGBoost,1865,0.5802,0.7292,0.2828,0.603
+free_hosting,Move the page to a sub-domain of a free hosting platform (netlify.app),Logistic Regression,1983,0.5502,1.0,0.0,0.573
+free_hosting,Move the page to a sub-domain of a free hosting platform (netlify.app),Decision Tree,1983,0.5552,1.0,0.0,0.585
+free_hosting,Move the page to a sub-domain of a free hosting platform (netlify.app),Random Forest,1983,0.5915,1.0,0.0,0.874
+free_hosting,Move the page to a sub-domain of a free hosting platform (netlify.app),SVM (RBF),1983,0.5209,1.0,0.0,1.667
+free_hosting,Move the page to a sub-domain of a free hosting platform (netlify.app),XGBoost,1983,0.583,1.0,0.0,0.456
+url_shortener,Hide the URL behind a public URL shortener (bit.ly),Logistic Regression,2000,0.554,1.0,0.0,0.403
+url_shortener,Hide the URL behind a public URL shortener (bit.ly),Decision Tree,2000,0.559,1.0,0.0,0.424
+url_shortener,Hide the URL behind a public URL shortener (bit.ly),Random Forest,2000,0.595,1.0,0.0,0.73
+url_shortener,Hide the URL behind a public URL shortener (bit.ly),SVM (RBF),2000,0.525,1.0,0.0,1.481
+url_shortener,Hide the URL behind a public URL shortener (bit.ly),XGBoost,2000,0.5865,1.0,0.0,0.413
+clean_dot_com,"Re-register as a short, letters-only .com name",Logistic Regression,1885,0.5385,0.0822,0.8512,0.385
+clean_dot_com,"Re-register as a short, letters-only .com name",Decision Tree,1885,0.5438,0.0721,0.8693,0.379
+clean_dot_com,"Re-register as a short, letters-only .com name",Random Forest,1885,0.5761,0.0939,0.8582,0.611
+clean_dot_com,"Re-register as a short, letters-only .com name",SVM (RBF),1885,0.5098,0.0743,0.8585,1.656
+clean_dot_com,"Re-register as a short, letters-only .com name",XGBoost,1885,0.5698,0.0822,0.8585,0.584

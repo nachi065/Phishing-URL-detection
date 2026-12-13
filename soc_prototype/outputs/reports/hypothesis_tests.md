@@ -25,7 +25,7 @@ Separate hypothesis. H0: both models make errors on the test URLs at the same ra
 
 Test-set recall difference: +0.0405 (95 % bootstrap CI +0.03652 to +0.04448; an interval that includes 0 means no clear recall difference on the test set).
 
-Deployed-model rule (highest mean CV F2): **Random Forest**.
+Deployed-model rule (highest mean CV F2): **Random Forest**. Deployed instead by explicit choice (--deploy-model): **XGBoost**.
 
 ## Feature scope: full
 
